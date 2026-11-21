@@ -49,7 +49,12 @@
     "curso:capturar": "tsx curso/capturar.ts",
     "curso:jornadas": "tsx curso/capturar-jornadas.ts",
     "curso:montar": "tsx curso/montar.ts",
-    "medir:acervo-waha": "tsx scripts/medir-acervo-waha.ts"
+    "medir:acervo-waha": "tsx scripts/medir-acervo-waha.ts",
+    "virtual-office:build": "npm --prefix _dl/_tools/virtual-office run build",
+    "virtual-office:dev": "npm --prefix _dl/_tools/virtual-office run dev:auto",
+    "virtual-office:install": "npm --prefix _dl/_tools/virtual-office install --include=dev",
+    "virtual-office:preview": "npm --prefix _dl/_tools/virtual-office run preview",
+    "virtual-office:update-state": "npm --prefix _dl/_tools/virtual-office run update-state --"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.78",

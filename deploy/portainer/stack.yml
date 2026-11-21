@@ -401,6 +401,9 @@ services:
       WHATSAPP_DEFAULT_ENGINE: NOWEB
       WAHA_DASHBOARD_ENABLED: "false"
       WHATSAPP_RESTART_ALL_SESSIONS: "True"
+      WHATSAPP_PROXY_SERVER: "${WAHA_PROXY_SERVER:-}"
+      WHATSAPP_PROXY_SERVER_USERNAME: "${WAHA_PROXY_USERNAME:-}"
+      WHATSAPP_PROXY_SERVER_PASSWORD: "${WAHA_PROXY_PASSWORD:-}"
     volumes:
       - waha-data:/app/.sessions
       - waha-media:/app/.media
