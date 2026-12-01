@@ -24,30 +24,30 @@ import {
   YAxis,
 } from "recharts";
 
-import {
-  RankingsDeNegociosGanhos,
-  type RecorteDeVendas,
-} from "@/components/relatorios/rankings-de-negocios-ganhos";
-import { useCommercialReport } from "@/hooks/reports/useCommercialReport";
+import { rotuloDoContato } from "@/lib/contacts/rotulo-do-contato";
+import { rotuloDoMembro } from "@/lib/users/rotulo-do-atendente";
 import { normalizarTagDoRelatorio } from "@/lib/relatorios/comercial";
+import type { LinhaDeRanking } from "@/lib/relatorios/painel-de-vendas";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useTagDeIdioma } from "@/hooks/i18n/useLocaleDeData";
 import { useT } from "@/hooks/i18n/useT";
 import { usePainelDeVendas } from "@/hooks/reports/usePainelDeVendas";
 import { formatCents } from "@/lib/money";
-import {
-  ATALHOS_DE_PERIODO,
-  atalhoDoPeriodo,
-  periodoDoAtalho,
-  type AtalhoDePeriodo,
-  type Periodo,
-} from "@/lib/relatorios/atalhos-de-periodo";
+import type { Periodo } from "@/lib/relatorios/atalhos-de-periodo";
 import { cn } from "@/lib/utils";
+
+import { SeletorDePeriodo } from "./SeletorDePeriodo";
 
 type Metrica = "valor" | "vendas";
 
+/** O recorte da tela: funil e tag ("" = todos). */
+interface RecorteDeVendas {
+  pipelineId: string;
+  tag: string;
+}
+
 const CLASSE_DO_SELETOR =
-  "rounded-md border border-border bg-surface-elevated p-2 text-sm text-text max-md:min-h-11";
+  "min-w-40 rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text max-md:min-h-11";
 
 function Cartao({ titulo, valor, detalhe, testId }: { titulo: string; valor: ReactNode; detalhe?: ReactNode; testId: string }) {
   return (
@@ -67,18 +67,15 @@ export function PainelDeVendas({ periodoInicial, tz }: { periodoInicial: Periodo
   const [periodo, setPeriodo] = useState<Periodo>(periodoInicial);
   const [recorte, setRecorte] = useState<RecorteDeVendas>({ pipelineId: "", tag: "" });
   const [metrica, setMetrica] = useState<Metrica>("valor");
-  const { data, isLoading, isError, isFetching } = usePainelDeVendas({ ...periodo, ...recorte });
+  const { data, isLoading, isError, isFetching, isPlaceholderData } = usePainelDeVendas({ ...periodo, ...recorte });
   const painel = data?.data;
-
-  // As OPÇÕES de funil e tag são as do período inteiro, da mesma resposta que
-  // a lista de vendas abaixo usa (mesma chave de cache: uma requisição só).
-  const comercial = useCommercialReport({ ...periodo, ...recorte });
-  const opcoes = comercial.data?.data;
+  // As OPÇÕES de funil e tag vêm da MESMA resposta: as vendas do período
+  // inteiro (registradas e ganhos), antes do recorte.
+  const opcoes = painel;
 
   // Funil ou tag que sumiu do período novo é zerado — só com a resposta do
-  // período atual, nunca com a anterior de `keepPreviousData` (mesma régua da
-  // lista de vendas).
-  if (opcoes && !comercial.isPlaceholderData) {
+  // período atual, nunca com a anterior de `keepPreviousData`.
+  if (opcoes && !isPlaceholderData) {
     const funilSumiu = recorte.pipelineId !== "" && !opcoes.opcoes.pipeline_ids.includes(recorte.pipelineId);
     const tagSumiu = recorte.tag !== "" && !opcoes.opcoes.tags.includes(normalizarTagDoRelatorio(recorte.tag));
     if (funilSumiu || tagSumiu) {
@@ -87,16 +84,7 @@ export function PainelDeVendas({ periodoInicial, tz }: { periodoInicial: Periodo
   }
   const comRecorte = recorte.pipelineId !== "" || recorte.tag !== "";
 
-  const rotuloDoAtalho: Record<AtalhoDePeriodo, string> = {
-    hoje: t("Hoje"),
-    "7d": t("7 dias"),
-    "30d": t("30 dias"),
-    mes: t("Este mês"),
-    mes_passado: t("Mês passado"),
-  };
-  // O atalho marcado é o que produz o período da tela HOJE; datas escolhidas à
-  // mão não marcam nenhum.
-  const atalhoAtivo = atalhoDoPeriodo(periodo, new Date(), tz);
+  const periodoMudou = periodo.de !== periodoInicial.de || periodo.ate !== periodoInicial.ate;
 
   const porcentagem = useMemo(
     () => new Intl.NumberFormat(tagDeIdioma, { style: "percent", maximumFractionDigits: 1 }),
@@ -117,49 +105,12 @@ export function PainelDeVendas({ periodoInicial, tz }: { periodoInicial: Periodo
 
   return (
     <div className="flex flex-col gap-4" data-testid="painel-de-vendas">
-      {/* ── O período ─────────────────────────────────────────────────────── */}
-      <div className="flex flex-wrap items-center gap-2">
-        {ATALHOS_DE_PERIODO.map((atalho) => (
-          <button
-            key={atalho}
-            type="button"
-            data-testid={`atalho-${atalho}`}
-            aria-pressed={atalhoAtivo === atalho}
-            onClick={() => setPeriodo(periodoDoAtalho(atalho, new Date(), tz))}
-            className={cn(
-              "rounded-full border px-3 py-1.5 text-sm transition-colors max-md:min-h-11",
-              atalhoAtivo === atalho
-                ? "border-accent bg-accent text-accent-foreground"
-                : "border-border bg-surface hover:bg-surface-elevated",
-            )}
-          >
-            {rotuloDoAtalho[atalho]}
-          </button>
-        ))}
-        <div className="flex items-center gap-2 text-sm">
-          <input
-            type="date"
-            aria-label={t("Data inicial")}
-            value={periodo.de}
-            max={periodo.ate}
-            onChange={(e) => e.target.value && setPeriodo((p) => ({ ...p, de: e.target.value }))}
-            className="rounded-md border border-border bg-surface px-2 py-1.5"
-          />
-          <span className="text-text-muted">{t("até")}</span>
-          <input
-            type="date"
-            aria-label={t("Data final")}
-            value={periodo.ate}
-            min={periodo.de}
-            onChange={(e) => e.target.value && setPeriodo((p) => ({ ...p, ate: e.target.value }))}
-            className="rounded-md border border-border bg-surface px-2 py-1.5"
-          />
-        </div>
-        {isFetching && !isLoading ? <span className="text-xs text-text-muted">{t("Atualizando…")}</span> : null}
-      </div>
-
-      {/* ── O recorte: vale para os cartões, o gráfico e a lista ────────────── */}
+      {/* ── O período e o recorte, numa linha só: valem para tudo abaixo ───── */}
       <div className="flex flex-wrap items-end gap-3" data-testid="recorte-do-painel">
+        <div className="flex flex-col gap-1 text-xs text-text-muted">
+          {t("Período")}
+          <SeletorDePeriodo periodo={periodo} tz={tz} aoMudar={setPeriodo} />
+        </div>
         <label className="flex flex-col gap-1 text-xs text-text-muted">
           {t("Funil")}
           <select
@@ -192,22 +143,26 @@ export function PainelDeVendas({ periodoInicial, tz }: { periodoInicial: Periodo
             ))}
           </select>
         </label>
-        {comRecorte && (
+        {(comRecorte || periodoMudou) && (
           <button
             type="button"
             data-testid="painel-limpar"
-            onClick={() => setRecorte({ pipelineId: "", tag: "" })}
-            className="rounded-md border border-border px-3 py-2 text-sm hover:bg-surface-elevated max-md:min-h-11"
+            onClick={() => {
+              setRecorte({ pipelineId: "", tag: "" });
+              setPeriodo(periodoInicial);
+            }}
+            className="rounded-md px-2 py-2 text-sm text-text-muted hover:text-text max-md:min-h-11"
           >
-            {t("Limpar filtros")}
+            {t("Restaurar filtros")}
           </button>
         )}
+        {isFetching && !isLoading ? <span className="pb-2 text-xs text-text-muted">{t("Atualizando…")}</span> : null}
       </div>
 
       {isLoading ? (
         <p className="text-sm text-text-muted">{t("Carregando…")}</p>
       ) : isError || !painel ? (
-        <p className="text-sm text-danger">{t("Erro ao carregar o painel de vendas.")}</p>
+        <p className="text-sm text-destructive">{t("Erro ao carregar o painel de vendas.")}</p>
       ) : (
         <>
           {/* ── Os cartões ──────────────────────────────────────────────────── */}
@@ -227,7 +182,7 @@ export function PainelDeVendas({ periodoInicial, tz }: { periodoInicial: Periodo
               testId="cartao-conversao"
               titulo={t("Conversão")}
               valor={painel.conversao === null ? "—" : porcentagem.format(painel.conversao)}
-              detalhe={`${inteiro.format(painel.vendas)} ${t("ganhos")} · ${inteiro.format(painel.perdidos)} ${t("perdidos")}`}
+              detalhe={`${inteiro.format(painel.negocios_ganhos)} ${t("ganhos")} · ${inteiro.format(painel.perdidos)} ${t("perdidos")}`}
             />
           </div>
 
@@ -338,13 +293,163 @@ export function PainelDeVendas({ periodoInicial, tz }: { periodoInicial: Periodo
         </>
       )}
 
-      {/* ── As vendas, por funil e tag, no MESMO período ─────────────────── */}
-      <RankingsDeNegociosGanhos
-        de={periodo.de}
-        ate={periodo.ate}
-        recorte={recorte}
-        aoMudarRecorte={setRecorte}
-      />
+      {/* ── Rankings e a lista — da MESMA lista de vendas dos cartões ─────── */}
+      {painel && painel.vendas > 0 && (
+        <>
+          <div className="grid gap-3 lg:grid-cols-3">
+            <Ranking
+              titulo={t("Tags que mais vendem")}
+              testId="ranking-tags"
+              linhas={painel.rankings.tags}
+              rotulo={(chave) => chave}
+              moeda={painel.moeda}
+              aoClicar={(chave) => setRecorte((r) => ({ ...r, tag: chave }))}
+              tituloDoClique={t("Ver as vendas desta tag")}
+            />
+            <Ranking
+              titulo={t("Clientes que mais compram")}
+              testId="ranking-clientes"
+              linhas={painel.rankings.clientes}
+              rotulo={(chave) => nomeDoContato(painel.contatos[chave], t)}
+              moeda={painel.moeda}
+            />
+            <Ranking
+              titulo={t("Funis que mais vendem")}
+              testId="ranking-funis"
+              linhas={painel.rankings.funis}
+              rotulo={(chave) => painel.nomes_dos_funis[chave] ?? t("Funil sem nome")}
+              moeda={painel.moeda}
+            />
+          </div>
+
+          <Card data-testid="lista-do-painel">
+            <CardHeader>
+              <CardTitle className="text-base">
+                {t("Vendas")} ({inteiro.format(painel.vendas_no_recorte)})
+              </CardTitle>
+              {painel.vendas_no_recorte > painel.lista.length && (
+                <p className="text-xs text-text-muted">
+                  {t("Mostrando as vendas mais recentes:")} {painel.lista.length}
+                </p>
+              )}
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="text-left text-xs text-text-muted">
+                  <tr>
+                    <th className="py-1 pr-3 font-medium">{t("Data")}</th>
+                    <th className="py-1 pr-3 font-medium">{t("Cliente")}</th>
+                    <th className="py-1 pr-3 font-medium max-md:hidden">{t("Negócio")}</th>
+                    <th className="py-1 pr-3 font-medium max-md:hidden">{t("Funil")}</th>
+                    <th className="py-1 pr-3 font-medium">{t("Vendedor")}</th>
+                    <th className="py-1 pr-3 font-medium">{t("Tags")}</th>
+                    <th className="py-1 text-right font-medium">{t("Valor")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {painel.lista.map((v) => (
+                    <tr key={`${v.origem}-${v.id}`} className="border-t border-border/60" data-origem={v.origem}>
+                      <td className="py-1.5 pr-3 tabular-nums">{rotuloDoPonto(v.dia)}</td>
+                      <td className="py-1.5 pr-3">{nomeDoContato(v.contact_id ? painel.contatos[v.contact_id] : undefined, t)}</td>
+                      <td className="py-1.5 pr-3 max-md:hidden">
+                        {v.titulo ?? "—"}
+                        <span className="ml-1 text-xs text-text-muted">
+                          · {v.origem === "registrada" ? t("venda registrada") : t("card ganho")}
+                        </span>
+                      </td>
+                      <td className="py-1.5 pr-3 max-md:hidden">
+                        {v.pipeline_id ? (painel.nomes_dos_funis[v.pipeline_id] ?? t("Funil sem nome")) : "—"}
+                      </td>
+                      <td className="py-1.5 pr-3" data-testid="vendedor-da-venda">
+                        {v.vendedor_user_id
+                          ? rotuloDoMembro({ full_name: painel.vendedores?.[v.vendedor_user_id] ?? null, email: null, user_id: v.vendedor_user_id }, t)
+                          : <span className="text-text-muted">{t("Sem vendedor")}</span>}
+                      </td>
+                      <td className="py-1.5 pr-3">
+                        <div className="flex flex-wrap gap-1">
+                          {v.tags.map((tag) => (
+                            <span key={tag} className="rounded-full bg-surface-elevated px-2 py-0.5 text-xs">
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="py-1.5 text-right tabular-nums">
+                        {v.centavos === null
+                          ? t("outra moeda")
+                          : v.centavos === 0
+                            ? t("sem valor")
+                            : formatCents(v.centavos, painel.moeda)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </CardContent>
+          </Card>
+        </>
+      )}
     </div>
+  );
+}
+
+function nomeDoContato(
+  contato: { display_name: string | null; name: string | null; phone_number: string | null } | undefined,
+  t: (texto: string) => string,
+): string {
+  if (!contato) return t("Sem contato");
+  return rotuloDoContato(contato, t);
+}
+
+function Ranking({
+  titulo,
+  testId,
+  linhas,
+  rotulo,
+  moeda,
+  aoClicar,
+  tituloDoClique,
+}: {
+  titulo: string;
+  testId: string;
+  linhas: LinhaDeRanking[];
+  rotulo: (chave: string) => string;
+  moeda: string;
+  aoClicar?: (chave: string) => void;
+  tituloDoClique?: string;
+}) {
+  return (
+    <Card data-testid={testId}>
+      <CardHeader>
+        <CardTitle className="text-sm">{titulo}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        {linhas.length === 0 ? (
+          <p className="text-sm text-text-muted">—</p>
+        ) : (
+          <ul className="flex flex-col gap-1.5 text-sm">
+            {linhas.map((l) => (
+              <li key={l.chave} className="flex items-baseline justify-between gap-2">
+                {aoClicar ? (
+                  <button
+                    type="button"
+                    title={tituloDoClique}
+                    onClick={() => aoClicar(l.chave)}
+                    className="min-w-0 truncate text-left hover:underline"
+                  >
+                    {rotulo(l.chave)}
+                  </button>
+                ) : (
+                  <span className="min-w-0 truncate">{rotulo(l.chave)}</span>
+                )}
+                <span className="shrink-0 tabular-nums text-text-muted">
+                  {formatCents(l.centavos, moeda)} · {l.vendas}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
   );
 }
