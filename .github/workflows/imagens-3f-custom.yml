@@ -70,6 +70,7 @@ jobs:
             ${{ github.ref_name == '3f-custom' && format('{0}/{1}/{2}:3f-custom', env.REGISTRY, github.repository_owner, matrix.name) || '' }}
           build-args: |
             APP_VERSION=${{ steps.ver.outputs.curta }}
+            NODE_HEAP_MB=6144
           cache-from: type=gha,scope=3f-custom-${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=3f-custom-${{ matrix.name }}
 
