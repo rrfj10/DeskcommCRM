@@ -1,4 +1,5 @@
 import type { ServiceBoundary } from "@/lib/atendimento/fronteira";
+import { chaveDoMotivoDePerda } from "@/lib/leads/motivo-da-perda";
 /**
  * Node handlers for the follow-up flow engine (Task 4.1) — PURE, no DB access.
  * `engine.ts` owns the tick/DB orchestration; this file only decides "given
@@ -61,6 +62,12 @@ export interface EnrollmentRow {
   pointer_id: string;
   version_id: string;
   contact_id: string;
+  /**
+   * #4191: o negócio DONO desta inscrição. `null`/ausente = inscrição de antes
+   * da coluna (ou fluxo que não declara negócio) — a guarda de cobrança trata
+   * como legado e NÃO cala o contato por falta de vínculo.
+   */
+  lead_id?: string | null;
   conversation_id: string | null;
   current_node_id: string;
   status: EnrollmentStatus;
@@ -94,6 +101,12 @@ export interface LeadFacts {
    */
   fuso?: string | null;
   lead_stage: string | null;
+  /**
+   * As etiquetas do lead — as DUAS caixas, unidas (`etiquetas-do-lead.ts`, #4586):
+   * `crm_leads.tags` (negócio) e `contacts.tags` (pessoa). A condição `tag`
+   * compara pertinência aqui, então marcar o contato — que é o que a campanha
+   * de prospecção faz com o nicho — vale tanto quanto marcar o card.
+   */
   tags: string[];
   steps_taken: number;
   /**
@@ -102,6 +115,14 @@ export interface LeadFacts {
    * ainda não classificou nada; e `null` NÃO satisfaz `neq` (ver `evaluateCheck`).
    */
   last_outcome: string | null;
+  /**
+   * O motivo da perda gravado no negócio (`crm_leads.lost_reason`), cru — a
+   * chave canônica (`price`) ou o rótulo do funil. `null` = negócio aberto ou
+   * perdido sem motivo (a CHECK do banco exige motivo na perda, mas o dado é
+   * antigo em alguns funis). Quem compara é `chaveDoMotivoDePerda`, nunca a
+   * string como veio — ver `lib/leads/motivo-da-perda.ts`.
+   */
+  lost_reason?: string | null;
   contact_name?: string | null;
   custom_fields?: Record<string, unknown>;
 }
@@ -480,7 +501,13 @@ export function ultimoDesfechoDe(events: EnrollmentEventRef[]): string | null {
 
 function evaluateCheck(
   check: {
-    field: "lead_stage" | "tag" | "steps_taken" | "last_outcome" | "lead_date";
+    field:
+      | "lead_stage"
+      | "tag"
+      | "steps_taken"
+      | "last_outcome"
+      | "lead_date"
+      | "lost_reason";
     op: "eq" | "neq" | "gte" | "lte" | "contains" | OpDeData;
     value: string | number;
     key?: string;
@@ -504,6 +531,31 @@ function evaluateCheck(
   // Operador de data em campo que não é de data: o schema recusa no publish, e
   // aqui responde `false` em vez de cair num `switch` que não o conhece.
   if (ehOpDeData(check.op)) return false;
+
+  // ─── MOTIVO DA PERDA (#5350) ──────────────────────────────────────────────
+  //
+  // A comparação é pela CHAVE do motivo, não pelo texto como veio: o banco
+  // aceita a chave canônica (`price`) e o rótulo do funil («Comprou com outro
+  // corretor») no mesmo campo, e texto cru fazia «Preço» não casar com `price`.
+  //
+  // MOTIVO AUSENTE RESPONDE `false` PARA TODO OPERADOR — inclusive `neq`. É a
+  // mesma doutrina de `last_outcome` nulo logo abaixo: ausência não prova a
+  // negativa. Negócio aberto, ou perdido sem motivo gravado, não é um negócio
+  // «que não foi por preço»: é um negócio sobre o qual o fluxo não sabe nada, e
+  // não saber tem de IMPEDIR o envio, nunca autorizá-lo por suposição. Quem
+  // monta a Repescagem com «motivo ≠ comprou com outro corretor» não recebe o
+  // card sem motivo — ele fica quieto até alguém dizer por que perdemos.
+  //
+  // Regra em branco (valor vazio) também responde `false`: o publish já a
+  // recusa (`empty_check_value`), e no rascunho ela não pode valer para todos.
+  if (check.field === "lost_reason") {
+    const motivo = chaveDoMotivoDePerda(lead.lost_reason);
+    const alvo = chaveDoMotivoDePerda(String(check.value));
+    if (motivo === null || alvo === null) return false;
+    if (check.op === "eq" || check.op === "contains") return motivo === alvo;
+    if (check.op === "neq") return motivo !== alvo;
+    return false;
+  }
 
   const actual: string | number | null | string[] =
     check.field === "lead_stage" ? lead.lead_stage

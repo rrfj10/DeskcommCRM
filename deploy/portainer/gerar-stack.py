@@ -94,6 +94,9 @@ def main():
 
     def trocar(m):
         nome, padrao = m.group(1), m.group(3)
+        # O Portainer resolve o proxy; nunca embutir suas credenciais no YAML.
+        if nome in {"WAHA_PROXY_SERVER", "WAHA_PROXY_USERNAME", "WAHA_PROXY_PASSWORD"}:
+            return m.group(0)
         if nome in valores:
             return valores[nome]
         if padrao is not None:

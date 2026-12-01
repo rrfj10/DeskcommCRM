@@ -360,7 +360,7 @@ export function ScheduleDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="grid-cols-1">
         <DialogHeader>
           <DialogTitle>{t("Horário de")} {attendant.name}</DialogTitle>
           <DialogDescription>
@@ -398,7 +398,7 @@ export function ScheduleDialog({
               </p>
             ) : null}
             {windows.map((w, i) => (
-              <div key={i} data-testid="janela" data-dow={w.dow} className="flex items-center gap-2">
+              <div key={i} data-testid="janela" data-dow={w.dow} className="flex items-center gap-2 max-[400px]:flex-wrap">
                 <Select
                   value={String(w.dow)}
                   onValueChange={(v) =>
@@ -407,20 +407,20 @@ export function ScheduleDialog({
                     )
                   }
                 >
-                  <SelectTrigger className="w-[90px]" aria-label="Dia da semana">
+                  <SelectTrigger className="w-[90px] max-[400px]:basis-full" aria-label={t("Dia da semana")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {DOW_LABELS.map((d, idx) => (
+                    {DOW_LABELS.map((_, idx) => (
                       <SelectItem key={idx} value={String(idx)}>
-                        {d}
+                        {t(DOW_LABELS[idx] ?? "")}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
                 <Input
                   type="time"
-                  className="min-w-0 max-md:px-2"
+                  className="min-w-0 max-md:px-2 max-[400px]:flex-1"
                   value={w.start}
                   aria-label={t("Início")}
                   onChange={(e) =>
@@ -432,9 +432,9 @@ export function ScheduleDialog({
                 <span className="text-muted-foreground">–</span>
                 <Input
                   type="time"
-                  className="min-w-0 max-md:px-2"
+                  className="min-w-0 max-md:px-2 max-[400px]:flex-1"
                   value={w.end}
-                  aria-label="Fim"
+                  aria-label={t("Fim")}
                   onChange={(e) =>
                     setWindows((ws) =>
                       ws.map((x, j) => (j === i ? { ...x, end: e.target.value } : x)),
@@ -444,7 +444,8 @@ export function ScheduleDialog({
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="Remover janela"
+                  className="shrink-0"
+                  aria-label={t("Remover janela")}
                   onClick={() => setWindows((ws) => ws.filter((_, j) => j !== i))}
                 >
                   <Trash size={18} />
@@ -458,7 +459,7 @@ export function ScheduleDialog({
                 setWindows((ws) => [...ws, { dow: 1, start: "08:00", end: "18:00" }])
               }
             >
-              <Plus size={16} className="mr-1" /> Adicionar janela
+              <Plus size={16} className="mr-1" /> {t("Adicionar janela")}
             </Button>
             {/*
               O DEFEITO DA #2312 EM UMA LINHA: preenchia-se a segunda e o
@@ -518,10 +519,10 @@ export function ScheduleDialog({
           ) : (
             <>
               <Button variant="ghost" onClick={() => onOpenChange(false)}>
-                Cancelar
+                {t("Cancelar")}
               </Button>
               <Button disabled={isPending} onClick={salvar}>
-                Salvar
+                {t("Salvar")}
               </Button>
             </>
           )}
@@ -531,7 +532,7 @@ export function ScheduleDialog({
   );
 }
 
-function RoutingCard({ canManage }: { canManage: boolean }) {
+export function RoutingCard({ canManage }: { canManage: boolean }) {
   const t = useT();
   const { data, isLoading, isError } = useRoutingConfig();
   const update = useUpdateRouting();
@@ -587,7 +588,7 @@ function RoutingCard({ canManage }: { canManage: boolean }) {
               disabled={!canManage}
               onValueChange={(v) => set({ mode: v as RoutingConfig["mode"] })}
             >
-              <SelectTrigger aria-label="Modo de roteamento">
+              <SelectTrigger aria-label={t("Modo de roteamento")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -631,7 +632,7 @@ function RoutingCard({ canManage }: { canManage: boolean }) {
               onClick={() => update.mutate(current, { onSuccess: () => setDraft(null) })}
               className="w-full sm:w-auto"
             >
-              Salvar
+              {t("Salvar")}
             </Button>
           </div>
         ) : null}

@@ -33,3 +33,6 @@ evidence
 
 # Stack preenchida e chaves da instalação pelo Portainer
 deploy/portainer/privado/
+
+# Backups da instalação
+backups

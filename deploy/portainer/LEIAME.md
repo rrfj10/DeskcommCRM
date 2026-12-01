@@ -69,6 +69,24 @@ Consequências práticas:
 Editor › Update the stack**. Até lá o `setup` segue pelo caminho antigo — que vale
 até o próximo *Update the stack* — e o log pede a troca.
 
+## Proxy de saída do WhatsApp
+
+A stack preserva estas referências mesmo depois de executar `gerar-stack.py`.
+Em **Stacks › sua stack › Editor › Environment variables**, configure:
+
+| Variável | Valor |
+| --- | --- |
+| `WAHA_PROXY_SERVER` | Endereço e porta, por exemplo `p.webshare.io:80`, sem `http://` |
+| `WAHA_PROXY_USERNAME` | Usuário do proxy |
+| `WAHA_PROXY_PASSWORD` | Senha do proxy |
+
+Clique em **Update the stack**. Sem essas variáveis, a saída continua direta.
+O proxy é global para as sessões sem configuração própria. A opção rotativa do
+fornecedor não garante estabilidade nem impede restrições da conta.
+As credenciais ficam fora do texto YAML, mas continuam acessíveis aos
+administradores do Portainer/Docker nas variáveis do serviço; isto não é Docker Secret.
+Guarde os valores no Portainer: o gerador não os lê nem os grava em `chaves.env`.
+
 ## Atualização automática
 
 Uma vez só:
