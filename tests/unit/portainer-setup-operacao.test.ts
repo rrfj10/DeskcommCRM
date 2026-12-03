@@ -92,6 +92,20 @@ describe("setup Portainer — conflitos, convergência e retomada", () => {
     },
   );
 
+  it("permite prazo maior quando o observador demora a iniciar", () => {
+    const r = executar(`
+      # A contagem persiste em arquivo porque a consulta roda em subshell.
+      docker() {
+        if [ "$2" = inspect ]; then echo completed; else
+          n=$(cat "$state/count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$state/count"
+          if [ "$n" -gt 60 ]; then echo 'deskcomm_runtime 1/1'; else echo 'deskcomm_runtime 0/1'; fi
+        fi
+      }
+      aguardar_replicas deskcomm_runtime 1 180
+    `);
+    expect(r.status, r.stderr).toBe(0);
+  });
+
   it("timeout de convergência é falha", () => {
     const r = executar(`
       docker() { if [ "$2" = inspect ]; then echo updating; else echo 'deskcomm_app 0/1'; fi; }
