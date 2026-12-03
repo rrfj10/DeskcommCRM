@@ -91,6 +91,7 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}:sha-${{ steps.ver.outputs.curta }}
           build-args: |
             APP_VERSION=${{ needs.identidade.outputs.base_version }}
+            NODE_HEAP_MB=6144
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
