@@ -415,7 +415,7 @@ services:
           memory: 64M
 
   waha:
-    image: devlikeapro/waha:latest-2026.7.2
+    image: devlikeapro/waha:latest-2026.10.1
     environment:
       WAHA_API_KEY: sha512:${WAHA_API_KEY_SHA512}
       WHATSAPP_HOOK_URL: http://app:3000/api/v1/webhooks/waha
