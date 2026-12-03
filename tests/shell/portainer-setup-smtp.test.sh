@@ -152,8 +152,8 @@ casos=$((casos + 1))
 check "sintaxe do setup válida" bash -n "$SETUP"
 check "o bloco tem começo e fim" bash -c 'grep -q "^# >>> gotrue" "$1" && grep -q "^# <<< gotrue" "$1"' _ "$SETUP"
 check "roda depois de semear_chaves (senão o envelope não abre)" bash -c '
-  s=$(grep -n "^semear_chaves$" "$1" | cut -d: -f1)
-  f=$(grep -n "^sincronizar_gotrue$" "$1" | cut -d: -f1)
+  s=$(grep -n "^[[:space:]]*semear_chaves$" "$1" | cut -d: -f1)
+  f=$(grep -n "^[[:space:]]*sincronizar_gotrue$" "$1" | cut -d: -f1)
   [ -n "$s" ] && [ -n "$f" ] && [ "$f" -gt "$s" ]' _ "$SETUP"
 
 printf '\n3) SMTP da tela vira o arquivo, com o valor exato\n'
