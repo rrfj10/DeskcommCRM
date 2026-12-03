@@ -130,7 +130,15 @@ exige "SMTP fora do env do serviço" "$(docker service inspect deskcomm_auth \
 # partir do arquivo da stack, e o setup NÃO roda de novo (o serviço dele não
 # mudou). Uma variável inócua força a recriação do auth.
 sed 's/^      GOTRUE_API_HOST: 0.0.0.0$/&\n      PROVA_REDEPLOY: "1"/' "$S/stack.yml" > "$S/stack-redeploy.yml"
-docker stack deploy --with-registry-auth --detach=true -c "$S/stack-redeploy.yml" deskcomm >/dev/null
+redeploy=nao
+for i in $(seq 1 5); do
+  if docker stack deploy --with-registry-auth --detach=true -c "$S/stack-redeploy.yml" deskcomm >/dev/null; then
+    redeploy=sim
+    break
+  fi
+  sleep 10
+done
+exige "stack aceitou o redeploy" "$redeploy" sim
 for i in $(seq 1 36); do
   env_do_auth | grep -qx 'PROVA_REDEPLOY=1' && [ "$(cod -H "apikey: $ANON_KEY" "$U/auth/v1/health")" = 200 ] && break
   sleep 5

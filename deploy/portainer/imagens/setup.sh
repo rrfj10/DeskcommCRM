@@ -28,7 +28,7 @@ swarm_com_retry() {
 
 aguardar_replicas() {
   local servico="$1" desejadas="$2" i estado replicas linhas
-  for i in $(seq 1 60); do
+  for i in $(seq 1 "${3:-60}"); do
     estado="$(docker service inspect --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' "$servico")" || return 1
     if [ "$desejadas" != 0 ]; then
       case "$estado" in
@@ -360,7 +360,8 @@ instalar_observador() {
       --health-interval 60s --health-start-period 300s \
       "$imagem" --runtime >/dev/null || return 1
   fi
-  aguardar_replicas "$servico" 1
+  # A primeira observação pode esperar o app ficar saudável e conferir a origem.
+  aguardar_replicas "$servico" 1 180
 }
 
 atualizar_servicos() {
