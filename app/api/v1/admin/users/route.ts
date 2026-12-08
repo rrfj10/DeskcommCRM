@@ -7,7 +7,7 @@ import {
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
-import { ROLE_RANK } from "@/lib/auth/types";
+import { rankDoPapel } from "@/lib/auth/types";
 import { randomUUID } from "node:crypto";
 
 // ---------------------------------------------------------------------------
@@ -318,11 +318,12 @@ export async function GET(req: NextRequest) {
         if (va !== null && vb === null) return -1;
         // `role` tem hierarquia (viewer < agent < manager < admin). Colação
         // alfabética mostraria `admin` primeiro no ascendente — o contrário do
-        // que a coluna promete. `status` continua textual de propósito.
+        // que a coluna promete. O rank vem do helper canônico: compará-lo na mão
+        // aqui na rota é o anti-pattern da invariante G2-01. `status` continua
+        // textual de propósito.
         const comparacao =
           order_by === "role"
-            ? (ROLE_RANK[a.role as keyof typeof ROLE_RANK] ?? 0) -
-              (ROLE_RANK[b.role as keyof typeof ROLE_RANK] ?? 0)
+            ? rankDoPapel(a.role) - rankDoPapel(b.role)
             : va !== null && vb !== null
               ? colacao.compare(va, vb)
               : 0;
