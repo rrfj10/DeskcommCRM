@@ -1,5 +1,5 @@
 "use client";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { apiClient } from "@/lib/api/client";
 
 // ---------------------------------------------------------------------------
@@ -29,7 +29,14 @@ export interface AdminTenantsFilters {
 
 interface ListResponse {
   data: AdminTenantRow[];
-  meta?: { cursor?: string | null; has_more?: boolean };
+  meta?: {
+    cursor?: string | null;
+    has_more?: boolean;
+    page?: number;
+    page_size?: number;
+    total?: number;
+    total_pages?: number;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -46,12 +53,38 @@ export function useAdminTenants(filters: AdminTenantsFilters = {}) {
       if (filters.status) qs.set("status", filters.status);
       if (pageParam) qs.set("cursor", pageParam);
       qs.set("limit", "30");
-      return apiClient.get<ListResponse>(
-        `/api/v1/admin/tenants?${qs.toString()}`,
-      );
+      return apiClient.get<ListResponse>(`/api/v1/admin/tenants?${qs.toString()}`);
     },
     getNextPageParam: (last) =>
       last.meta?.has_more && last.meta.cursor ? last.meta.cursor : undefined,
+    staleTime: 30_000,
+  });
+}
+
+export type AdminTenantsOrder = "slug" | "display_name" | "created_at";
+
+export function useAdminTenantsPage(
+  filters: AdminTenantsFilters = {},
+  pagina = 1,
+  tamanho = 20,
+  ordem?: AdminTenantsOrder,
+  direcao: "asc" | "desc" = "asc",
+) {
+  return useQuery({
+    queryKey: ["admin", "tenants", "page", filters, pagina, tamanho, ordem, direcao] as const,
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (filters.q) qs.set("q", filters.q);
+      if (filters.status) qs.set("status", filters.status);
+      qs.set("page", String(pagina));
+      qs.set("limit", String(tamanho));
+      if (ordem) {
+        qs.set("order_by", ordem);
+        qs.set("order_dir", direcao);
+      }
+      return apiClient.get<ListResponse>(`/api/v1/admin/tenants?${qs.toString()}`);
+    },
+    placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
 }

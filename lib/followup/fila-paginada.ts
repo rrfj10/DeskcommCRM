@@ -30,15 +30,6 @@ export const STATUS_DE_ENROLLMENT_EM_ANDAMENTO = STATUS_CANCELAVEIS;
 export const TAMANHOS_DE_PAGINA = [20, 50, 100] as const;
 
 /**
- * Teto de chaves lidas por fonte quando a ordem não é o próximo disparo. Pela
- * data o banco já entrega na ordem e a rota lê só até o fim da página pedida;
- * por status ou por fluxo a ordem é a da tela (não a alfabética do valor
- * gravado), então as chaves vêm para a memória. Passou do teto, a rota avisa
- * (`ordem_parcial`) em vez de fingir que ordenou tudo.
- */
-export const TETO_DE_CHAVES_POR_FONTE = 5000;
-
-/**
  * A ordem em que os status aparecem quando se ordena por status: primeiro o que
  * está andando, depois o que parou, depois o que terminou. Enrollment e promessa
  * se intercalam pelo significado, não pela origem.
@@ -84,7 +75,13 @@ function porDisparo(a: ChaveDaFila, b: ChaveDaFila, dir: DirecaoDaOrdem): number
   if (a.next_fire_at === null) return 1;
   if (b.next_fire_at === null) return -1;
   const d = Date.parse(a.next_fire_at) - Date.parse(b.next_fire_at);
-  return dir === "asc" ? d : -d;
+  // Postgres preserves microseconds while Date.parse truncates to milliseconds.
+  // Compare the remaining fractional digits before falling back to the id.
+  const fracao = (valor: string) => (valor.match(/\.(\d+)/)?.[1] ?? "").padEnd(9, "0").slice(3, 9);
+  const restoA = fracao(a.next_fire_at);
+  const restoB = fracao(b.next_fire_at);
+  const resultado = d || (restoA < restoB ? -1 : restoA > restoB ? 1 : 0);
+  return dir === "asc" ? resultado : -resultado;
 }
 
 const colacao = new Intl.Collator("pt-BR", { sensitivity: "base", numeric: true });
@@ -126,11 +123,11 @@ export function compararNaFila(ordem: OrdemDaFila, dir: DirecaoDaOrdem) {
  * Pela data, o banco já ordena: a página N da união está garantidamente dentro
  * das primeiras `N × tamanho` linhas de cada fonte (o mesmo argumento do
  * "k-way merge" do modo cursor). Pelas outras ordens, não há atalho: lê-se até o
- * teto.
+ * todas as chaves.
  */
 export function janelaPorFonte(ordem: OrdemDaFila, pagina: number, tamanho: number): number {
-  if (ordem === "next_fire_at") return Math.min(pagina * tamanho, TETO_DE_CHAVES_POR_FONTE);
-  return TETO_DE_CHAVES_POR_FONTE;
+  if (ordem === "next_fire_at") return pagina * tamanho;
+  return Number.POSITIVE_INFINITY;
 }
 
 export interface PaginaDaFila {

@@ -50,15 +50,28 @@ function bancoFalso(tabelas: Record<string, Linha[]>) {
           filtros.push((l) => !(col in l) || l[col] === v);
           return b;
         },
-        order() { return b; },
-        or() { return b; },
-        gt() { return b; },
-        limit(n: number) { limite = n; return b; },
-        range(de: number, ate: number) { faixa = [de, ate]; return b; },
+        order() {
+          return b;
+        },
+        or() {
+          return b;
+        },
+        gt() {
+          return b;
+        },
+        limit(n: number) {
+          limite = n;
+          return b;
+        },
+        range(de: number, ate: number) {
+          faixa = [de, ate];
+          return b;
+        },
         then(res: (v: { data: Linha[]; error: null; count: number | null }) => unknown) {
           const todas = (tabelas[tabela] ?? []).filter((l) => filtros.every((f) => f(l)));
           let saida = todas;
           if (faixa) saida = saida.slice(faixa[0], faixa[1] + 1);
+          else saida = saida.slice(0, 1000);
           if (limite !== null) saida = saida.slice(0, limite);
           return Promise.resolve({
             data: saida.map((l) => projetar(l, select)),
@@ -74,7 +87,12 @@ function bancoFalso(tabelas: Record<string, Linha[]>) {
 
 const contato = { id: "c1", name: "Ana", display_name: null, phone_number: null };
 
-function enrollment(id: string, status: string, hora: number | null, pointer: string | null = "f1") {
+function enrollment(
+  id: string,
+  status: string,
+  hora: number | null,
+  pointer: string | null = "f1",
+) {
   return {
     id,
     organization_id: "o1",
@@ -87,7 +105,8 @@ function enrollment(id: string, status: string, hora: number | null, pointer: st
     updated_at: "2026-12-01T00:00:00Z",
     agent_id: null,
     contacts: contato,
-    followup_flow_pointers: pointer === "f1" ? { name: "Boas-vindas" } : pointer === "f2" ? { name: "Atraso" } : null,
+    followup_flow_pointers:
+      pointer === "f1" ? { name: "Boas-vindas" } : pointer === "f2" ? { name: "Atraso" } : null,
     ai_agents: null,
   };
 }
@@ -149,7 +168,13 @@ describe("GET /api/v1/ai/followups/queue?page= — páginas numeradas", () => {
     const p1 = await chamar("page=1&limit=3");
     const p2 = await chamar("page=2&limit=3");
     expect(p1.status).toBe(200);
-    expect(p1.corpo.meta).toMatchObject({ total: 7, page: 1, page_size: 3, total_pages: 3, has_more: true });
+    expect(p1.corpo.meta).toMatchObject({
+      total: 7,
+      page: 1,
+      page_size: 3,
+      total_pages: 3,
+      has_more: true,
+    });
     // próximo disparo ascendente; sem data no fim
     expect(p1.corpo.data.map((r) => r.id)).toEqual(["e3", "p2", "p1"]);
     expect(p2.corpo.data.map((r) => r.id)).toEqual(["e1", "e5", "e2"]);
@@ -159,6 +184,38 @@ describe("GET /api/v1/ai/followups/queue?page= — páginas numeradas", () => {
     const { corpo } = await chamar("page=1&status=live");
     expect(corpo.data.map((r) => r.id)).toEqual(["e3", "p1", "e1", "e5"]);
     expect(corpo.meta.total).toBe(4);
+  });
+
+  it("alcança a página depois de 5000 registros de uma fonte", async () => {
+    const linhas = Array.from({ length: 5020 }, (_, i) =>
+      enrollment(`e${String(i).padStart(5, "0")}`, "active", 1),
+    );
+    vi.mocked(createClient).mockResolvedValue(
+      bancoFalso({ followup_enrollments: linhas }) as unknown as Awaited<
+        ReturnType<typeof createClient>
+      >,
+    );
+    const { corpo } = await chamar("page=251&limit=20");
+    expect(corpo.meta.total).toBe(5020);
+    expect(corpo.data).toHaveLength(20);
+    expect(corpo.data[0]?.id).toBe("e05000");
+  });
+
+  it("busca nomes de mais de mil fluxos em lotes para ordenar", async () => {
+    const fluxos = Array.from({ length: 1001 }, (_, i) => ({
+      id: `f${i}`,
+      organization_id: "o1",
+      name: i === 1000 ? "A primeiro" : `Z ${i}`,
+    }));
+    const linhas = fluxos.map((f, i) => enrollment(`e${i}`, "active", 1, f.id));
+    vi.mocked(createClient).mockResolvedValue(
+      bancoFalso({
+        followup_enrollments: linhas,
+        followup_flow_pointers: fluxos,
+      }) as unknown as Awaited<ReturnType<typeof createClient>>,
+    );
+    const { corpo } = await chamar("page=1&order_by=flow");
+    expect(corpo.data[0]?.id).toBe("e1000");
   });
 
   it("ordena a fila inteira por status, na ordem de quem opera", async () => {

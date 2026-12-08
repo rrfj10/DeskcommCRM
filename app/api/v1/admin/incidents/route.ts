@@ -9,7 +9,10 @@ import { type NextRequest } from "next/server";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 
-import { falhaDaEscritaDePlatformAdmin, requirePlatformAdmin } from "@/lib/auth/requirePlatformAdmin";
+import {
+  falhaDaEscritaDePlatformAdmin,
+  requirePlatformAdmin,
+} from "@/lib/auth/requirePlatformAdmin";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
@@ -23,6 +26,9 @@ const querySchema = z.object({
   severity: z.enum(["info", "warning", "critical"]).optional(),
   tenant_id: z.string().uuid().optional(),
   cursor: z.string().optional(),
+  page: z.coerce.number().int().min(1).max(100000).optional(),
+  order_by: z.enum(["created_at", "type", "severity"]).optional(),
+  order_dir: z.enum(["asc", "desc"]).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });
 
@@ -61,9 +67,7 @@ export async function GET(req: NextRequest) {
     return falhaDaEscritaDePlatformAdmin(err, requestId);
   }
 
-  const parsed = querySchema.safeParse(
-    Object.fromEntries(req.nextUrl.searchParams.entries()),
-  );
+  const parsed = querySchema.safeParse(Object.fromEntries(req.nextUrl.searchParams.entries()));
   if (!parsed.success) {
     return fail("validation_error", "Invalid query params", 400, {
       requestId,
@@ -71,44 +75,83 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  const { status, severity, tenant_id, cursor, limit } = parsed.data;
+  const {
+    status,
+    severity,
+    tenant_id,
+    cursor,
+    limit,
+    page: pagina,
+    order_by,
+    order_dir,
+  } = parsed.data;
+  if ((pagina !== undefined && cursor) || (pagina === undefined && (order_by || order_dir))) {
+    return fail("validation_error", "Invalid query params", 400, { requestId });
+  }
   const admin = createAdminClient();
   const cursorPayload = cursor ? decodeCursor(cursor) : null;
 
-  let query = admin
-    .from("incidents")
-    .select(
-      `id, organization_id, type, severity, payload, status,
-       acknowledged_at, acknowledged_by, resolved_at, resolved_by,
-       resolution_note, created_at, updated_at,
-       organizations!incidents_organization_id_fkey(display_name, slug)`,
-    )
-    .eq("status", status)
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false })
-    .limit(limit + 1);
-
-  if (severity) query = query.eq("severity", severity);
-  if (tenant_id) query = query.eq("organization_id", tenant_id);
-
-  if (cursorPayload) {
-    query = query.or(
-      `created_at.lt.${cursorPayload.created_at},and(created_at.eq.${cursorPayload.created_at},id.lt.${cursorPayload.id})`,
-    );
+  const montarQuery = (paginaDaConsulta?: number) => {
+    let query = admin
+      .from("incidents")
+      .select(
+        `id, organization_id, type, severity, payload, status,
+        acknowledged_at, acknowledged_by, resolved_at, resolved_by,
+        resolution_note, created_at, updated_at,
+        organizations!incidents_organization_id_fkey(display_name, slug)`,
+        paginaDaConsulta !== undefined ? { count: "exact" } : undefined,
+      )
+      .eq("status", status);
+    if (severity) query = query.eq("severity", severity);
+    if (tenant_id) query = query.eq("organization_id", tenant_id);
+    if (paginaDaConsulta !== undefined) {
+      const campo = order_by ?? "created_at";
+      const ascendente = order_dir ? order_dir === "asc" : false;
+      query = query
+        .order(campo, { ascending: ascendente })
+        .order("id", { ascending: true })
+        .range((paginaDaConsulta - 1) * limit, paginaDaConsulta * limit - 1);
+    } else {
+      query = query
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(limit + 1);
+      if (cursorPayload)
+        query = query.or(
+          `created_at.lt.${cursorPayload.created_at},and(created_at.eq.${cursorPayload.created_at},id.lt.${cursorPayload.id})`,
+        );
+    }
+    return query;
+  };
+  let paginaRespondida = pagina;
+  let totalContado: number | null = null;
+  if (paginaRespondida !== undefined) {
+    let contagem = admin
+      .from("incidents")
+      .select("id", { count: "exact", head: true })
+      .eq("status", status);
+    if (severity) contagem = contagem.eq("severity", severity);
+    if (tenant_id) contagem = contagem.eq("organization_id", tenant_id);
+    const resultado = await contagem;
+    if (resultado.error || resultado.count === null)
+      return fail("internal_error", "Failed to count incidents", 500, { requestId });
+    totalContado = resultado.count;
+    paginaRespondida = Math.min(paginaRespondida, Math.max(1, Math.ceil(totalContado / limit)));
   }
-
-  const { data, error } = await query;
-
-  if (error) {
-    return fail("internal_error", "Failed to fetch incidents", 500, { requestId });
-  }
+  const { data, error, count } = await montarQuery(paginaRespondida);
+  if (error) return fail("internal_error", "Failed to fetch incidents", 500, { requestId });
+  // A contagem da consulta de dados é a mais recente, se disponível.
+  const totalDaPagina = count ?? totalContado ?? 0;
 
   const rows = data ?? [];
-  const has_more = rows.length > limit;
-  const page = has_more ? rows.slice(0, limit) : rows;
+  const totalPages =
+    paginaRespondida !== undefined ? Math.max(1, Math.ceil(totalDaPagina / limit)) : 1;
+  const has_more =
+    paginaRespondida !== undefined ? paginaRespondida < totalPages : rows.length > limit;
+  const page = paginaRespondida !== undefined ? rows : has_more ? rows.slice(0, limit) : rows;
 
   const nextCursor =
-    has_more && page.length > 0
+    paginaRespondida === undefined && has_more && page.length > 0
       ? encodeCursor({
           created_at: page[page.length - 1]!.created_at,
           id: page[page.length - 1]!.id,
@@ -116,9 +159,7 @@ export async function GET(req: NextRequest) {
       : null;
 
   const shaped = page.map((row) => {
-    const org = Array.isArray(row.organizations)
-      ? row.organizations[0]
-      : row.organizations;
+    const org = Array.isArray(row.organizations) ? row.organizations[0] : row.organizations;
     return {
       ...row,
       organizations: undefined,
@@ -145,6 +186,16 @@ export async function GET(req: NextRequest) {
   // tabela, mesmo com zero incidentes cadastrados.
   return ok(shaped, {
     requestId,
-    meta: { has_more, cursor: nextCursor },
+    meta:
+      paginaRespondida === undefined
+        ? { has_more, cursor: nextCursor }
+        : {
+            has_more,
+            cursor: null,
+            page: paginaRespondida,
+            page_size: limit,
+            total: totalDaPagina,
+            total_pages: totalPages,
+          },
   });
 }

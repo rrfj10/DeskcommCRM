@@ -1,3 +1,4 @@
+import { parametrosDaPagina } from "@/lib/crm-b2b/paginacao-lista";
 import { type NextRequest } from "next/server";
 
 import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
@@ -8,10 +9,7 @@ import { personCreateSchema } from "@/lib/crm-b2b/schemas";
 
 import { requireRole } from "@/lib/auth/require-role";
 import { requireSupportWrite } from "@/lib/impersonate/support";
-import {
-  createPersonHandler,
-  listPeopleHandler,
-} from "@/lib/crm-b2b/people-handler";
+import { createPersonHandler, listPeopleHandler } from "@/lib/crm-b2b/people-handler";
 import {
   ctxFromAuthz,
   handleRouteError,
@@ -38,11 +36,25 @@ async function listarPeloToken(req: NextRequest, requestId: string): Promise<Res
   try {
     const search = req.nextUrl.searchParams.get("search") ?? undefined;
     const limit = Number(req.nextUrl.searchParams.get("limit") ?? "50");
+    const pagina = parametrosDaPagina(req.nextUrl.searchParams, ["updated_at", "full_name"]);
     const result = await listPeopleHandler(authz.supabase, ctxDeToken(authz, requestId), {
       search,
-      limit,
+      limit: pagina?.limit ?? limit,
+      pagina,
     });
-    return ok(result.people, { requestId });
+    return ok(result.people, {
+      requestId,
+      ...(pagina
+        ? {
+            meta: {
+              total: result.total,
+              page: pagina.page,
+              page_size: pagina.limit,
+              has_more: pagina.page * pagina.limit < (result.total ?? 0),
+            },
+          }
+        : {}),
+    });
   } catch (e) {
     return handleRouteError(e, requestId);
   }
@@ -67,7 +79,10 @@ async function criarPeloToken(req: NextRequest, requestId: string): Promise<Resp
     const body = await req.json();
     const pessoa = personCreateSchema.safeParse(body);
     const empresaId = pessoa.success ? pessoa.data.company_id : null;
-    if (empresaId && !(await existeNaOrganizacao(authz.supabase, "companies", authz.organizationId, empresaId))) {
+    if (
+      empresaId &&
+      !(await existeNaOrganizacao(authz.supabase, "companies", authz.organizationId, empresaId))
+    ) {
       return fail("not_found", "Empresa não encontrada.", 404, { requestId });
     }
     const data = await createPersonHandler(
@@ -94,12 +109,25 @@ export async function GET(req: NextRequest): Promise<Response> {
     const supabase = await createClient();
     const search = req.nextUrl.searchParams.get("search") ?? undefined;
     const limit = Number(req.nextUrl.searchParams.get("limit") ?? "50");
-    const result = await listPeopleHandler(
-      supabase,
-      ctxFromAuthz(authz, requestId),
-      { search, limit },
-    );
-    return ok(result.people, { requestId });
+    const pagina = parametrosDaPagina(req.nextUrl.searchParams, ["updated_at", "full_name"]);
+    const result = await listPeopleHandler(supabase, ctxFromAuthz(authz, requestId), {
+      search,
+      limit: pagina?.limit ?? limit,
+      pagina,
+    });
+    return ok(result.people, {
+      requestId,
+      ...(pagina
+        ? {
+            meta: {
+              total: result.total,
+              page: pagina.page,
+              page_size: pagina.limit,
+              has_more: pagina.page * pagina.limit < (result.total ?? 0),
+            },
+          }
+        : {}),
+    });
   } catch (e) {
     return handleRouteError(e, requestId);
   }

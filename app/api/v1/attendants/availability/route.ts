@@ -36,8 +36,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
-const SELECT_COLS =
-  "user_id, is_available, capacity, schedule, updated_at, last_heartbeat_at";
+const SELECT_COLS = "user_id, is_available, capacity, schedule, updated_at, last_heartbeat_at";
 
 interface AvailabilityRow {
   user_id: string;
@@ -56,16 +55,23 @@ async function setoresPorAtendente(
   client: Pick<SupabaseClient, "from">,
   organizationId: string,
 ): Promise<Map<string, string[]>> {
-  const { data, error } = await client
-    .from("attendant_sector_members")
-    .select("user_id, sector_id")
-    .eq("organization_id", organizationId);
-  if (error) throw new Error(error.message);
   const porUsuario = new Map<string, string[]>();
-  for (const m of (data ?? []) as Array<{ user_id: string; sector_id: string }>) {
-    const lista = porUsuario.get(m.user_id) ?? [];
-    lista.push(m.sector_id);
-    porUsuario.set(m.user_id, lista);
+  for (let inicio = 0; ; inicio += 1000) {
+    const { data, error } = await client
+      .from("attendant_sector_members")
+      .select("user_id, sector_id")
+      .eq("organization_id", organizationId)
+      .order("user_id", { ascending: true })
+      .order("sector_id", { ascending: true })
+      .range(inicio, inicio + 999);
+    if (error) throw new Error(error.message);
+    const fatia = (data ?? []) as Array<{ user_id: string; sector_id: string }>;
+    for (const m of fatia) {
+      const lista = porUsuario.get(m.user_id) ?? [];
+      lista.push(m.sector_id);
+      porUsuario.set(m.user_id, lista);
+    }
+    if (fatia.length < 1000) break;
   }
   return porUsuario;
 }
@@ -90,17 +96,26 @@ export async function GET(req: NextRequest): Promise<Response> {
   // própria da tabela), sem roster completo nem nomes.
   if (!isServiceRoleConfigured()) {
     const supabase = authz.supabase;
-    const { data, error } = await supabase
-      .from("attendant_availability")
-      .select(SELECT_COLS)
-      .eq("organization_id", orgId);
-    if (error) return fail("internal_error", error.message, 500, { requestId });
-    const rows = (data ?? []) as AvailabilityRow[];
+    const rows: AvailabilityRow[] = [];
+    for (let inicio = 0; ; inicio += 1000) {
+      const { data, error } = await supabase
+        .from("attendant_availability")
+        .select(SELECT_COLS)
+        .eq("organization_id", orgId)
+        .order("user_id", { ascending: true })
+        .range(inicio, inicio + 999);
+      if (error) return fail("internal_error", error.message, 500, { requestId });
+      const fatia = (data ?? []) as AvailabilityRow[];
+      rows.push(...fatia);
+      if (fatia.length < 1000) break;
+    }
     let setores: Map<string, string[]>;
     try {
       setores = await setoresPorAtendente(supabase, orgId);
     } catch (err) {
-      return fail("internal_error", err instanceof Error ? err.message : "setores", 500, { requestId });
+      return fail("internal_error", err instanceof Error ? err.message : "setores", 500, {
+        requestId,
+      });
     }
     return ok(
       rows.map((r) => ({

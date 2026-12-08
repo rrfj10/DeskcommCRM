@@ -87,6 +87,8 @@ function makeAdminStub(cfg: Cfg) {
   const builder = {
     select: () => builder,
     order: () => builder,
+    // A rota lê em fatias de 1000 (`range`); as linhas do dublê cabem numa só.
+    range: () => builder,
     eq: () => builder,
     then(
       resolve: (v: { data: unknown[] | null; error: unknown }) => unknown,

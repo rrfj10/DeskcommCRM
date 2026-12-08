@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  TETO_DE_CHAVES_POR_FONTE,
   compararNaFila,
   cortarPagina,
   janelaPorFonte,
@@ -24,11 +23,21 @@ describe("compararNaFila — próximo disparo", () => {
   ];
 
   it("ascendente: mais cedo primeiro, empate pelo id, sem data no fim", () => {
-    expect(ids([...linhas].sort(compararNaFila("next_fire_at", "asc")))).toEqual(["a", "b", "c", "nulo"]);
+    expect(ids([...linhas].sort(compararNaFila("next_fire_at", "asc")))).toEqual([
+      "a",
+      "b",
+      "c",
+      "nulo",
+    ]);
   });
 
   it("descendente: mais tarde primeiro, e o sem data continua no fim", () => {
-    expect(ids([...linhas].sort(compararNaFila("next_fire_at", "desc")))).toEqual(["c", "a", "b", "nulo"]);
+    expect(ids([...linhas].sort(compararNaFila("next_fire_at", "desc")))).toEqual([
+      "c",
+      "a",
+      "b",
+      "nulo",
+    ]);
   });
 });
 
@@ -79,15 +88,18 @@ describe("janelaPorFonte", () => {
   });
 
   it("pelas outras ordens lê até o teto", () => {
-    expect(janelaPorFonte("status", 1, 20)).toBe(TETO_DE_CHAVES_POR_FONTE);
-    expect(janelaPorFonte("flow", 1, 20)).toBe(TETO_DE_CHAVES_POR_FONTE);
+    expect(janelaPorFonte("status", 1, 20)).toBe(Number.POSITIVE_INFINITY);
+    expect(janelaPorFonte("flow", 1, 20)).toBe(Number.POSITIVE_INFINITY);
   });
 });
 
 describe("cortarPagina", () => {
   // 25 enrollments e 10 promessas, intercalados pela data.
   const enrollments = Array.from({ length: 25 }, (_, i) =>
-    chave({ id: `e${String(i).padStart(2, "0")}`, next_fire_at: new Date(Date.UTC(2026, 11, 1, i * 2)).toISOString() }),
+    chave({
+      id: `e${String(i).padStart(2, "0")}`,
+      next_fire_at: new Date(Date.UTC(2026, 11, 1, i * 2)).toISOString(),
+    }),
   );
   const promessas = Array.from({ length: 10 }, (_, i) =>
     chave({
@@ -111,7 +123,14 @@ describe("cortarPagina", () => {
   });
 
   it("a janela por fonte basta: ler só N×tamanho de cada uma dá a mesma página que ler tudo", () => {
-    const tudo = cortarPagina([{ chaves: enrollments }, { chaves: promessas }], 35, "next_fire_at", "asc", 2, 10);
+    const tudo = cortarPagina(
+      [{ chaves: enrollments }, { chaves: promessas }],
+      35,
+      "next_fire_at",
+      "asc",
+      2,
+      10,
+    );
     const janela = janelaPorFonte("next_fire_at", 2, 10);
     const lido = cortarPagina(
       [{ chaves: enrollments.slice(0, janela) }, { chaves: promessas.slice(0, janela) }],
@@ -133,5 +152,19 @@ describe("cortarPagina", () => {
   it("fila vazia é uma página vazia, não página zero", () => {
     const r = cortarPagina([{ chaves: [] }], 0, "status", "asc", 1, 20);
     expect(r).toMatchObject({ pagina: 1, total_de_paginas: 1, total: 0, chaves: [] });
+  });
+});
+
+describe("precisão de datas", () => {
+  it("ordena microssegundos antes de desempatar pelo id", () => {
+    const base = { source: "enrollment" as const, status: "active", flow_name: null };
+    const itens = [
+      { ...base, id: "a", next_fire_at: "2026-12-08T12:00:00.000900Z" },
+      { ...base, id: "z", next_fire_at: "2026-12-08T12:00:00.000100Z" },
+    ];
+    expect(itens.sort(compararNaFila("next_fire_at", "asc")).map((i) => i.id)).toEqual(["z", "a"]);
+  });
+  it("permite alcançar páginas além de cinco mil itens", () => {
+    expect(janelaPorFonte("next_fire_at", 301, 20)).toBe(6020);
   });
 });
