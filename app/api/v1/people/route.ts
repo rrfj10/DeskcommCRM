@@ -36,7 +36,12 @@ async function listarPeloToken(req: NextRequest, requestId: string): Promise<Res
   try {
     const search = req.nextUrl.searchParams.get("search") ?? undefined;
     const limit = Number(req.nextUrl.searchParams.get("limit") ?? "50");
-    const pagina = parametrosDaPagina(req.nextUrl.searchParams, ["updated_at", "full_name"]);
+    const pagina = parametrosDaPagina(
+      req.nextUrl.searchParams,
+      ["updated_at", "full_name"],
+      "updated_at",
+      "desc",
+    );
     const result = await listPeopleHandler(authz.supabase, ctxDeToken(authz, requestId), {
       search,
       limit: pagina?.limit ?? limit,
@@ -109,7 +114,12 @@ export async function GET(req: NextRequest): Promise<Response> {
     const supabase = await createClient();
     const search = req.nextUrl.searchParams.get("search") ?? undefined;
     const limit = Number(req.nextUrl.searchParams.get("limit") ?? "50");
-    const pagina = parametrosDaPagina(req.nextUrl.searchParams, ["updated_at", "full_name"]);
+    const pagina = parametrosDaPagina(
+      req.nextUrl.searchParams,
+      ["updated_at", "full_name"],
+      "updated_at",
+      "desc",
+    );
     const result = await listPeopleHandler(supabase, ctxFromAuthz(authz, requestId), {
       search,
       limit: pagina?.limit ?? limit,

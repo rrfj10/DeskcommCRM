@@ -68,6 +68,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       req.nextUrl.searchParams,
       ["created_at", "filename", "status"],
       "created_at",
+      "desc",
     );
     let consulta = supabase
       .from("import_batches")

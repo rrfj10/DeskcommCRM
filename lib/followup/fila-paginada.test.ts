@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  TETO_DE_CHAVES_POR_FONTE,
   compararNaFila,
   cortarPagina,
   janelaPorFonte,
@@ -87,9 +88,12 @@ describe("janelaPorFonte", () => {
     expect(janelaPorFonte("next_fire_at", 3, 20)).toBe(60);
   });
 
-  it("pelas outras ordens lê até o teto", () => {
-    expect(janelaPorFonte("status", 1, 20)).toBe(Number.POSITIVE_INFINITY);
-    expect(janelaPorFonte("flow", 1, 20)).toBe(Number.POSITIVE_INFINITY);
+  it("pelas outras ordens lê até o teto — acima dele, a rota avisa `ordem_parcial`", () => {
+    expect(janelaPorFonte("status", 1, 20)).toBe(TETO_DE_CHAVES_POR_FONTE);
+    expect(janelaPorFonte("flow", 1, 20)).toBe(TETO_DE_CHAVES_POR_FONTE);
+    // O teto não pode depender da página pedida: senão a última página leria
+    // mais que a primeira e a ordem mudaria de uma para outra.
+    expect(janelaPorFonte("status", 900, 20)).toBe(TETO_DE_CHAVES_POR_FONTE);
   });
 });
 
@@ -152,6 +156,19 @@ describe("cortarPagina", () => {
   it("fila vazia é uma página vazia, não página zero", () => {
     const r = cortarPagina([{ chaves: [] }], 0, "status", "asc", 1, 20);
     expect(r).toMatchObject({ pagina: 1, total_de_paginas: 1, total: 0, chaves: [] });
+  });
+
+  it("com a leitura truncada, página além do recorte devolve a última lida, não uma vazia", () => {
+    // Fila de 50 mil, teto de leitura em 20: o total continua honesto, mas a
+    // página 2.500 não existe no recorte — o que não pode é responder "vazio"
+    // no meio de uma fila que tem linha.
+    const lidas = enrollments.slice(0, 20);
+    const r = cortarPagina([{ chaves: lidas }], 50_000, "status", "asc", 2_500, 20);
+    expect(r.total).toBe(50_000);
+    expect(r.total_de_paginas).toBe(2_500);
+    expect(r.pagina).toBe(1);
+    expect(r.chaves).toHaveLength(20);
+    expect(ids(r.chaves)).toEqual(ids(lidas));
   });
 });
 

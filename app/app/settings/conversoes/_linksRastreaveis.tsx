@@ -209,7 +209,7 @@ export function LinksRastreaveis({
           </tbody>
         </table>
       </div>
-      {links.length > 20 && (
+      {links.length > 0 && (
         <Paginacao
           pagina={paginaAtual}
           totalDePaginas={Math.max(1, Math.ceil(links.length / tamanho))}

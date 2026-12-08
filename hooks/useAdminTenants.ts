@@ -1,5 +1,5 @@
 "use client";
-import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { apiClient } from "@/lib/api/client";
 
 // ---------------------------------------------------------------------------
@@ -43,25 +43,37 @@ interface ListResponse {
 // Hook
 // ---------------------------------------------------------------------------
 
-export function useAdminTenants(filters: AdminTenantsFilters = {}) {
-  return useInfiniteQuery({
-    queryKey: ["admin", "tenants", filters] as const,
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam }) => {
-      const qs = new URLSearchParams();
-      if (filters.q) qs.set("q", filters.q);
-      if (filters.status) qs.set("status", filters.status);
-      if (pageParam) qs.set("cursor", pageParam);
-      qs.set("limit", "30");
-      return apiClient.get<ListResponse>(`/api/v1/admin/tenants?${qs.toString()}`);
+export type AdminTenantsOrder = "slug" | "display_name" | "created_at";
+
+/**
+ * TODOS os tenants, para preencher o SELETOR de filtro (não a tabela paginada).
+ *
+ * Antes estas duas telas usavam o hook infinito e nunca chamavam
+ * `fetchNextPage`: o dropdown listava só os 30 primeiros tenants, e o resto não
+ * existia para o filtro — buscar um usuário deles devolvia vazio. Aqui cada
+ * página é percorrida até o cursor acabar, com teto defensivo contra cursor
+ * que não anda.
+ */
+export function useAdminTenantsTodos() {
+  return useQuery({
+    queryKey: ["admin", "tenants", "todos"] as const,
+    queryFn: async () => {
+      const todos: AdminTenantRow[] = [];
+      let cursor: string | undefined;
+      for (let pagina = 0; pagina < 100; pagina += 1) {
+        const qs = new URLSearchParams({ limit: "100" });
+        if (cursor) qs.set("cursor", cursor);
+        const res = await apiClient.get<ListResponse>(`/api/v1/admin/tenants?${qs.toString()}`);
+        todos.push(...(res.data ?? []));
+        const proximo = res.meta?.has_more ? (res.meta.cursor ?? null) : null;
+        if (!proximo) break;
+        cursor = proximo;
+      }
+      return todos;
     },
-    getNextPageParam: (last) =>
-      last.meta?.has_more && last.meta.cursor ? last.meta.cursor : undefined,
     staleTime: 30_000,
   });
 }
-
-export type AdminTenantsOrder = "slug" | "display_name" | "created_at";
 
 export function useAdminTenantsPage(
   filters: AdminTenantsFilters = {},

@@ -7,6 +7,7 @@ import {
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
+import { ROLE_RANK } from "@/lib/auth/types";
 import { randomUUID } from "node:crypto";
 
 // ---------------------------------------------------------------------------
@@ -315,7 +316,16 @@ export async function GET(req: NextRequest) {
           vb = valor(b);
         if (va === null && vb !== null) return 1;
         if (va !== null && vb === null) return -1;
-        const comparacao = va !== null && vb !== null ? colacao.compare(va, vb) : 0;
+        // `role` tem hierarquia (viewer < agent < manager < admin). Colação
+        // alfabética mostraria `admin` primeiro no ascendente — o contrário do
+        // que a coluna promete. `status` continua textual de propósito.
+        const comparacao =
+          order_by === "role"
+            ? (ROLE_RANK[a.role as keyof typeof ROLE_RANK] ?? 0) -
+              (ROLE_RANK[b.role as keyof typeof ROLE_RANK] ?? 0)
+            : va !== null && vb !== null
+              ? colacao.compare(va, vb)
+              : 0;
         return (
           (order_dir === "desc" ? -comparacao : comparacao) ||
           a.user_id.localeCompare(b.user_id) ||

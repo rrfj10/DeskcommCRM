@@ -37,14 +37,12 @@ async function listarPeloToken(req: NextRequest, requestId: string): Promise<Res
   try {
     const search = req.nextUrl.searchParams.get("search") ?? undefined;
     const limit = Number(req.nextUrl.searchParams.get("limit") ?? "50");
-    const pagina = parametrosDaPagina(req.nextUrl.searchParams, [
+    const pagina = parametrosDaPagina(
+      req.nextUrl.searchParams,
+      ["updated_at", "trade_name", "legal_name", "cnpj", "city", "registration_status"],
       "updated_at",
-      "trade_name",
-      "legal_name",
-      "cnpj",
-      "city",
-      "registration_status",
-    ]);
+      "desc",
+    );
     const result = await listCompaniesHandler(authz.supabase, ctxDeToken(authz, requestId), {
       search,
       limit: pagina?.limit ?? limit,
@@ -101,14 +99,12 @@ export async function GET(req: NextRequest): Promise<Response> {
     const search = req.nextUrl.searchParams.get("search") ?? undefined;
     const limit = Number(req.nextUrl.searchParams.get("limit") ?? "50");
     const ctx = ctxFromAuthz(authz, requestId);
-    const pagina = parametrosDaPagina(req.nextUrl.searchParams, [
+    const pagina = parametrosDaPagina(
+      req.nextUrl.searchParams,
+      ["updated_at", "trade_name", "legal_name", "cnpj", "city", "registration_status"],
       "updated_at",
-      "trade_name",
-      "legal_name",
-      "cnpj",
-      "city",
-      "registration_status",
-    ]);
+      "desc",
+    );
     const result = await listCompaniesHandler(supabase, ctx, {
       search,
       limit: pagina?.limit ?? limit,

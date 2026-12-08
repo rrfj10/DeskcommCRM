@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuditClient } from "./_client";
 
-vi.mock("@/hooks/useAdminTenants", () => ({ useAdminTenants: () => ({ data: { pages: [] } }) }));
+vi.mock("@/hooks/useAdminTenants", () => ({ useAdminTenantsTodos: () => ({ data: [] }) }));
 vi.mock("@/components/admin/audit/AuditFiltersAdmin", () => ({ AuditFiltersAdmin: () => null }));
 vi.mock("@/hooks/useAdminAuditLog", () => ({
   useAdminAuditLog: () => ({

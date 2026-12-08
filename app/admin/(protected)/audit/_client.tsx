@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { PaginacaoPorCursor } from "@/components/ui/paginacao-por-cursor";
 import { useAdminAuditLog, type AdminAuditFilters } from "@/hooks/useAdminAuditLog";
-import { useAdminTenants } from "@/hooks/useAdminTenants";
+import { useAdminTenantsTodos } from "@/hooks/useAdminTenants";
 import { AuditFiltersAdmin } from "@/components/admin/audit/AuditFiltersAdmin";
 import { AuditTable, AuditTableSkeleton } from "@/components/admin/audit/AuditTable";
 import { useT } from "@/hooks/i18n/useT";
@@ -11,15 +11,13 @@ export function AuditClient() {
   const t = useT();
   const [filters, setFilters] = useState<AdminAuditFilters>({});
 
-  // Load tenants for the multi-select (up to 200)
-  const { data: tenantsData } = useAdminTenants({});
-  const tenants = (tenantsData?.pages ?? [])
-    .flatMap((p) => p.data ?? [])
-    .map((t) => ({
-      id: t.id,
-      slug: t.slug,
-      display_name: t.display_name,
-    }));
+  // Load tenants for the multi-select — TODOS, não só a primeira página.
+  const { data: tenantsData } = useAdminTenantsTodos();
+  const tenants = (tenantsData ?? []).map((t) => ({
+    id: t.id,
+    slug: t.slug,
+    display_name: t.display_name,
+  }));
 
   const chave = JSON.stringify(filters);
   const chaveAtual = useRef(chave);

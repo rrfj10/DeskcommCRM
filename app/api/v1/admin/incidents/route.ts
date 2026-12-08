@@ -16,6 +16,10 @@ import {
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
+import { compararPorSeveridade, type ChaveDeSeveridade } from "@/lib/incidents/severidade";
+
+/** O PostgREST corta toda resposta em `max_rows` (1000 no self-host). */
+const FATIA_DO_POSTGREST = 1000;
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -91,19 +95,27 @@ export async function GET(req: NextRequest) {
   const admin = createAdminClient();
   const cursorPayload = cursor ? decodeCursor(cursor) : null;
 
-  const montarQuery = (paginaDaConsulta?: number) => {
-    let query = admin
-      .from("incidents")
-      .select(
-        `id, organization_id, type, severity, payload, status,
+  const COLUNAS = `id, organization_id, type, severity, payload, status,
         acknowledged_at, acknowledged_by, resolved_at, resolved_by,
         resolution_note, created_at, updated_at,
-        organizations!incidents_organization_id_fkey(display_name, slug)`,
-        paginaDaConsulta !== undefined ? { count: "exact" } : undefined,
-      )
-      .eq("status", status);
-    if (severity) query = query.eq("severity", severity);
-    if (tenant_id) query = query.eq("organization_id", tenant_id);
+        organizations!incidents_organization_id_fkey(display_name, slug)`;
+  // Um ponto só para os filtros: a consulta de dados, a contagem e a leitura de
+  // chaves da ordem por severidade precisam recortar o MESMO conjunto, senão a
+  // página e o total passam a falar de listas diferentes.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- builder do PostgREST, tipado pelo chamador
+  const aplicarFiltros = <B extends { eq: any }>(query: B): B => {
+    let q = query.eq("status", status);
+    if (severity) q = q.eq("severity", severity);
+    if (tenant_id) q = q.eq("organization_id", tenant_id);
+    return q;
+  };
+
+  const montarQuery = (paginaDaConsulta?: number) => {
+    let query = aplicarFiltros(
+      admin
+        .from("incidents")
+        .select(COLUNAS, paginaDaConsulta !== undefined ? { count: "exact" } : undefined),
+    );
     if (paginaDaConsulta !== undefined) {
       const campo = order_by ?? "created_at";
       const ascendente = order_dir ? order_dir === "asc" : false;
@@ -126,24 +138,60 @@ export async function GET(req: NextRequest) {
   let paginaRespondida = pagina;
   let totalContado: number | null = null;
   if (paginaRespondida !== undefined) {
-    let contagem = admin
-      .from("incidents")
-      .select("id", { count: "exact", head: true })
-      .eq("status", status);
-    if (severity) contagem = contagem.eq("severity", severity);
-    if (tenant_id) contagem = contagem.eq("organization_id", tenant_id);
-    const resultado = await contagem;
+    const resultado = await aplicarFiltros(
+      admin.from("incidents").select("id", { count: "exact", head: true }),
+    );
     if (resultado.error || resultado.count === null)
       return fail("internal_error", "Failed to count incidents", 500, { requestId });
     totalContado = resultado.count;
     paginaRespondida = Math.min(paginaRespondida, Math.max(1, Math.ceil(totalContado / limit)));
   }
-  const { data, error, count } = await montarQuery(paginaRespondida);
+
+  // Ordem por severidade: `severity` é texto e o PostgREST ordenaria
+  // alfabeticamente (critical < info < warning), deixando o crítico por último
+  // no descendente. Lemos as chaves em fatias (o PostgREST corta em max_rows),
+  // ordenamos pela GRAVIDADE e cortamos a página; a hidratação vem por id.
+  let idsPorSeveridade: string[] | null = null;
+  if (paginaRespondida !== undefined && order_by === "severity") {
+    const chaves: ChaveDeSeveridade[] = [];
+    for (let de = 0; ; de += FATIA_DO_POSTGREST) {
+      const { data: lote, error } = await aplicarFiltros(
+        admin.from("incidents").select("id, severity"),
+      )
+        .order("severity", { ascending: true })
+        .order("id", { ascending: true })
+        .range(de, de + FATIA_DO_POSTGREST - 1);
+      if (error) return fail("internal_error", "Failed to fetch incidents", 500, { requestId });
+      const linhas = (lote ?? []) as ChaveDeSeveridade[];
+      chaves.push(...linhas);
+      if (linhas.length < FATIA_DO_POSTGREST) break;
+    }
+    // Mesmo default das outras colunas: sem `order_dir`, descendente — aqui,
+    // crítico primeiro.
+    chaves.sort(compararPorSeveridade(order_dir === "asc" ? "asc" : "desc"));
+    const inicio = (paginaRespondida - 1) * limit;
+    idsPorSeveridade = chaves.slice(inicio, inicio + limit).map((c) => c.id);
+  }
+
+  const { data, error, count } =
+    idsPorSeveridade !== null && idsPorSeveridade.length === 0
+      ? { data: [] as never[], error: null, count: null }
+      : idsPorSeveridade !== null
+        ? await aplicarFiltros(admin.from("incidents").select(COLUNAS)).in("id", idsPorSeveridade)
+        : await montarQuery(paginaRespondida);
   if (error) return fail("internal_error", "Failed to fetch incidents", 500, { requestId });
   // A contagem da consulta de dados é a mais recente, se disponível.
   const totalDaPagina = count ?? totalContado ?? 0;
 
-  const rows = data ?? [];
+  let rows = data ?? [];
+  if (idsPorSeveridade !== null) {
+    // `.in()` devolve na ordem do banco; a ordem que vale é a do corte.
+    const porId = new Map(rows.map((r) => [r.id, r]));
+    rows = idsPorSeveridade.flatMap((id) => {
+      const r = porId.get(id);
+      return r ? [r] : [];
+    });
+  }
   const totalPages =
     paginaRespondida !== undefined ? Math.max(1, Math.ceil(totalDaPagina / limit)) : 1;
   const has_more =

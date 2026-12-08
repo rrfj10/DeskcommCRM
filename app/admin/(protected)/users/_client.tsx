@@ -9,7 +9,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useAdminUsers, type AdminUsersFilters, type AdminUsersOrder } from "@/hooks/useAdminUsers";
-import { useAdminTenants } from "@/hooks/useAdminTenants";
+import { useAdminTenantsTodos } from "@/hooks/useAdminTenants";
 import { UsersTableAdmin, UsersTableAdminSkeleton } from "@/components/admin/users/UsersTableAdmin";
 import { useT } from "@/hooks/i18n/useT";
 
@@ -27,11 +27,13 @@ export function UsersClient() {
   const [inputValue, setInputValue] = useState("");
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Load tenants for the tenant select filter
-  const { data: tenantsData } = useAdminTenants({});
-  const tenants = (tenantsData?.pages ?? [])
-    .flatMap((p) => p.data ?? [])
-    .map((t) => ({ id: t.id, slug: t.slug, display_name: t.display_name }));
+  // Load tenants for the tenant select filter — TODOS, não só os 30 primeiros.
+  const { data: tenantsData } = useAdminTenantsTodos();
+  const tenants = (tenantsData ?? []).map((t) => ({
+    id: t.id,
+    slug: t.slug,
+    display_name: t.display_name,
+  }));
 
   const { data, isLoading, isError, isFetching, isPlaceholderData } = useAdminUsers(
     filters,

@@ -27,7 +27,9 @@
  *   asc|desc): devolve `meta.total`, `page`, `page_size`, `total_pages` — a
  *   tela pagina numerada em vez de acumular "Carregar mais". As regras de
  *   ordem e corte moram em `lib/followup/fila-paginada.ts`. Sem `page`, o modo
- *   cursor acima segue intacto para quem já integra.
+ *   cursor acima segue intacto para quem já integra. Por status/fluxo a ordem
+ *   precisa da fila inteira em memória: acima de `TETO_DE_CHAVES_POR_FONTE`
+ *   por fonte, a resposta vem com `meta.ordem_parcial` e a tela avisa.
  */
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -748,6 +750,11 @@ async function paginaDaFila(p: {
       page: corte.pagina,
       page_size: tamanho,
       total_pages: corte.total_de_paginas,
+      // Alguma fonte passou do teto de leitura: a ordem cobre o recorte lido,
+      // não a fila inteira. O total continua sendo a contagem exata do banco.
+      ...(enrollRes.total > enrollRes.linhas.length || promiseRes.total > promiseRes.linhas.length
+        ? { ordem_parcial: true }
+        : {}),
     },
   });
 }

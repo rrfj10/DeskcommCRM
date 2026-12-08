@@ -15,6 +15,7 @@ import { NextRequest } from "next/server";
 
 import { requireRole } from "@/lib/auth/require-role";
 import { createClient } from "@/lib/supabase/server";
+import { TETO_DE_CHAVES_POR_FONTE } from "@/lib/followup/fila-paginada";
 import { GET } from "@/app/api/v1/ai/followups/queue/route";
 
 type Linha = Record<string, unknown>;
@@ -32,6 +33,7 @@ function bancoFalso(tabelas: Record<string, Linha[]>) {
       let faixa: [number, number] | null = null;
       let limite: number | null = null;
       const filtros: Array<(l: Linha) => boolean> = [];
+      const ordens: Array<{ coluna: string; ascendente: boolean; nullsFirst: boolean }> = [];
       const b = {
         select(s: string, opts?: { count?: string }) {
           select = s;
@@ -50,7 +52,12 @@ function bancoFalso(tabelas: Record<string, Linha[]>) {
           filtros.push((l) => !(col in l) || l[col] === v);
           return b;
         },
-        order() {
+        order(col: string, opts?: { ascending?: boolean; nullsFirst?: boolean }) {
+          ordens.push({
+            coluna: col,
+            ascendente: opts?.ascending !== false,
+            nullsFirst: opts?.nullsFirst === true,
+          });
           return b;
         },
         or() {
@@ -69,7 +76,27 @@ function bancoFalso(tabelas: Record<string, Linha[]>) {
         },
         then(res: (v: { data: Linha[]; error: null; count: number | null }) => unknown) {
           const todas = (tabelas[tabela] ?? []).filter((l) => filtros.every((f) => f(l)));
-          let saida = todas;
+          // Ordena como o PostgREST: cada `.order()` desempata o anterior e
+          // `nullsFirst: false` põe o nulo no fim NAS DUAS direções — é o que a
+          // janela por fonte (`pagina × tamanho`) assume ao ler só o começo.
+          const nulo = (v: unknown) => v === null || v === undefined;
+          const ordenadas =
+            ordens.length === 0
+              ? todas
+              : [...todas].sort((x, y) => {
+                  for (const { coluna, ascendente, nullsFirst } of ordens) {
+                    const vx = x[coluna];
+                    const vy = y[coluna];
+                    if (nulo(vx) || nulo(vy)) {
+                      if (nulo(vx) && nulo(vy)) continue;
+                      return nulo(vx) === nullsFirst ? -1 : 1;
+                    }
+                    const r = String(vx).localeCompare(String(vy));
+                    if (r !== 0) return ascendente ? r : -r;
+                  }
+                  return 0;
+                });
+          let saida = ordenadas;
           if (faixa) saida = saida.slice(faixa[0], faixa[1] + 1);
           else saida = saida.slice(0, 1000);
           if (limite !== null) saida = saida.slice(0, limite);
@@ -144,7 +171,14 @@ const TABELAS = {
 
 type Corpo = {
   data: Array<{ id: string; status: string }>;
-  meta: { total: number; page: number; page_size: number; total_pages: number; has_more: boolean };
+  meta: {
+    total: number;
+    page: number;
+    page_size: number;
+    total_pages: number;
+    has_more: boolean;
+    ordem_parcial?: boolean;
+  };
 };
 
 async function chamar(qs: string): Promise<{ status: number; corpo: Corpo }> {
@@ -199,6 +233,38 @@ describe("GET /api/v1/ai/followups/queue?page= — páginas numeradas", () => {
     expect(corpo.meta.total).toBe(5020);
     expect(corpo.data).toHaveLength(20);
     expect(corpo.data[0]?.id).toBe("e05000");
+  });
+
+  it("a janela por fonte lê o COMEÇO da ordem do banco, não a ordem de inserção", async () => {
+    // Inserção em ordem inversa da data: se a rota confiasse na ordem de
+    // chegada (ou se a janela `pagina × tamanho` estivesse errada), a página 2
+    // sairia com as linhas erradas.
+    const linhas = Array.from({ length: 10 }, (_, i) => enrollment(`e${i}`, "active", 10 - i));
+    vi.mocked(createClient).mockResolvedValue(
+      bancoFalso({ followup_enrollments: linhas }) as unknown as Awaited<
+        ReturnType<typeof createClient>
+      >,
+    );
+    // Ordem por data asc: e9(1), e8(2), …, e0(10). Página 2, tamanho 3 → e6, e5, e4.
+    const { corpo } = await chamar("page=2&limit=3");
+    expect(corpo.data.map((r) => r.id)).toEqual(["e6", "e5", "e4"]);
+  });
+
+  it("acima do teto de leitura, a ordem vem marcada como parcial em vez de derrubar a requisição", async () => {
+    const linhas = Array.from({ length: TETO_DE_CHAVES_POR_FONTE + 1 }, (_, i) =>
+      enrollment(`e${String(i).padStart(6, "0")}`, "active", 1),
+    );
+    vi.mocked(createClient).mockResolvedValue(
+      bancoFalso({ followup_enrollments: linhas }) as unknown as Awaited<
+        ReturnType<typeof createClient>
+      >,
+    );
+    const { corpo } = await chamar("page=1&order_by=status&limit=20");
+    // O total continua sendo a fila inteira; o que muda é a ordem, que cobre o
+    // recorte lido — e é exatamente isso que a tela precisa avisar.
+    expect(corpo.meta.total).toBe(TETO_DE_CHAVES_POR_FONTE + 1);
+    expect(corpo.meta.ordem_parcial).toBe(true);
+    expect(corpo.data).toHaveLength(20);
   });
 
   it("busca nomes de mais de mil fluxos em lotes para ordenar", async () => {
