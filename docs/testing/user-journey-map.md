@@ -4824,3 +4824,7 @@ Spec: `tests/e2e/sidebar-scroll-lock.spec.ts`, incluída na parte 8 do CI.
 ### [P1] Número sem WhatsApp ao iniciar conversa
 
 `tests/e2e/numero-sem-whatsapp.spec.ts`: Inbox → Iniciar conversa → telefone sintético → recusa legível antes de criar conversa. Em conversa legada, envio fica failed com motivo visível e natureza permanente; consulta inconclusiva continua permitindo envio. Supabase real do baseline e servidor HTTP simulado local, sem consulta de números nem envio no WhatsApp real. Evidências em evidence/numero-sem-whatsapp/.
+
+### Fila de follow-ups: paginação e ordenação
+
+Na prova registrada em 8 de dezembro de 2026, a fila foi aberta com enrollments e promessas em um ambiente local com baseline. As capturas mostram a primeira página em andamento (`evidence/2026-12-08-fila-followups-paginada/01-fila-em-andamento-pagina-1.png`), a segunda página (`evidence/2026-12-08-fila-followups-paginada/02-fila-pagina-2.png`), a ordenação por status (`evidence/2026-12-08-fila-followups-paginada/03-ordenado-por-status.png`), todos os status ordenados por fluxo (`evidence/2026-12-08-fila-followups-paginada/04-todos-os-status-por-fluxo.png`) e a apresentação no celular (`evidence/2026-12-08-fila-followups-paginada/05-celular.png`). A prova usou 48 registros e não mede desempenho de filas grandes.
