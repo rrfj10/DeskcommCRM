@@ -1,7 +1,10 @@
 import importlib.util
 import json
+import os
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +16,46 @@ spec.loader.exec_module(runtime)
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_command_success_failure_and_timeout(self):
+        self.assertEqual(runtime.command(sys.executable, "-c", "print('ok')"), "ok")
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            runtime.command(sys.executable, "-c", "raise SystemExit(7)")
+        self.assertEqual(error.exception.returncode, 7)
+
+    def test_timeout_kills_the_whole_process_group(self):
+        # O neto escreveria o marcador depois do prazo; se o grupo inteiro
+        # morreu no estouro, o marcador nunca aparece.
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "neto-sobreviveu"
+            grandchild = f"import time; time.sleep(1.5); open({str(marker)!r}, 'w').close()"
+            parent = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {grandchild!r}]); time.sleep(10)"
+            with self.assertRaises(subprocess.TimeoutExpired):
+                runtime.command(sys.executable, "-c", parent, timeout=0.5)
+            time.sleep(2)
+            self.assertFalse(marker.exists(), "o neto ficou vivo depois do prazo")
+
+    def test_git_fetch_does_not_detach_maintenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            target = Path(directory) / "target.git"
+            runtime.command(*runtime.GIT, "init", "--quiet", str(source))
+            runtime.command(*runtime.GIT, "-C", str(source), "-c", "user.name=Test",
+                            "-c", "user.email=test@example.invalid", "commit", "--quiet",
+                            "--allow-empty", "-m", "test")
+            revision = runtime.command(*runtime.GIT, "-C", str(source), "rev-parse", "HEAD")
+            runtime.command(*runtime.GIT, "init", "--quiet", "--bare", str(target))
+            traced = subprocess.run(
+                [*runtime.GIT, "--git-dir", str(target), "fetch", "--quiet", "--no-tags",
+                 str(source), revision],
+                check=True, capture_output=True, text=True,
+                env={**os.environ, "GIT_TRACE": "1"})
+            self.assertNotRegex(traced.stderr, r"run_command: git (maintenance run|gc) --auto[^\n]* --detach\b")
+            self.assertEqual(runtime.command(*runtime.GIT, "--git-dir", str(target),
+                                             "rev-parse", "FETCH_HEAD"), revision)
+            with self.assertRaises(subprocess.CalledProcessError):
+                runtime.command(*runtime.GIT, "--git-dir", str(target), "fetch", "--quiet",
+                                str(source), "refs/heads/does-not-exist")
+
     def test_invalid_names(self):
         for stack, owner in [("a;rm", "teste"), ("deskcomm", "../outro"), ("", "teste")]:
             with self.assertRaises(ValueError):

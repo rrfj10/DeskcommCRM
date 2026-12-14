@@ -110,6 +110,15 @@ SQL já aplicado nem garante retorno à imagem anterior: o Portainer também pod
 ter atualizado serviços. Confira as tarefas e os logs em **Services › deskcomm_setup**.
 O rollback configurado no serviço app é diferente de rollback de banco.
 
+## Processos do observador
+
+A imagem `deskcomm-setup` inclui o Tini como processo inicial para encaminhar sinais
+e recolher descendentes órfãos do observador. A origem também foi fechada: o observador roda o Git sem manutenção destacada (cada `git fetch` disparava uma) e, quando um comando estoura o prazo, encerra o grupo inteiro de processos, não só o filho direto. A proteção acompanha a imagem, inclusive
+quando o serviço é recriado pelo setup ou pelo editor de stacks; é preciso atualizar
+a imagem e recriar a tarefa para recebê-la. `--init` no serviço pode coexistir com
+o Tini da imagem: ele é registrado como subreaper (`-s`) e recolhe os órfãos mesmo sem ser o PID 1. Monitore os PIDs após a atualização: a recriação, por si só, não
+comprova que um acúmulo recorrente foi resolvido.
+
 ## Versão confirmada no rodapé
 
 O serviço `deskcomm_runtime` observa app, worker e scheduler a cada cinco minutos
