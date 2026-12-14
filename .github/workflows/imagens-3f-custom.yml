@@ -116,6 +116,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Conferir recolhimento de processos órfãos
+        run: |
+          imagem="${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/deskcomm-setup:sha-${GITHUB_SHA::7}"
+          teste="$PWD/tests/fixtures/portainer-runtime-reap-linux.py:/test.py:ro"
+          docker run --rm --entrypoint python3 -v "$teste" "$imagem" /test.py --without-init
+          docker run --rm --entrypoint /sbin/tini -v "$teste" "$imagem" -- python3 /test.py
+          # As execuções acima trocam o entrypoint; a imagem publicada precisa ter o mesmo.
+          entrada="$(docker image inspect --format '{{json .Config.Entrypoint}}' "$imagem")"
+          [ "$entrada" = '["/sbin/tini","-s","--","bash","/setup.sh"]' ] || { echo "entrypoint inesperado: $entrada"; exit 1; }
+
       - name: Subir a stack e conferir
         run: bash deploy/portainer/prova.sh "sha-${GITHUB_SHA::7}" "$GITHUB_REPOSITORY_OWNER"
 

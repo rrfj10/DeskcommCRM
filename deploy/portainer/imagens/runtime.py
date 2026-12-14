@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import signal
 import subprocess
 import time
 import urllib.request
@@ -17,8 +18,29 @@ RELEASE = re.compile(r"v?\d+\.\d+\.\d+\Z")
 OFFICIAL = "https://github.com/melgarafael/DeskcommCRM.git"
 
 
-def command(*args):
-    return subprocess.run(args, check=True, capture_output=True, text=True, timeout=45).stdout.strip()
+# Todo fetch dispara `git maintenance run --auto --detach`, que se desliga do
+# observador e vira órfão a cada coleta. Sem destacar, a manutenção roda dentro
+# do prazo do próprio comando e termina com ele.
+GIT = ("git", "-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false")
+
+
+def command(*args, timeout=45):
+    # Sessão própria: no prazo esgotado morre o grupo inteiro, não só o filho
+    # direto. Senão git-remote-https e afins seguem vivos, órfãos, a cada estouro.
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, start_new_session=True) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            raise
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, args, stdout, stderr)
+    return stdout.strip()
 
 
 class Observer:
@@ -52,8 +74,8 @@ class Observer:
         # confiar na string APP_VERSION ou nos labels fornecidos pela imagem.
         state = Path(self.state)
         if not state.exists():
-            command("git", "init", "--bare", str(state))
-        git = ("git", "--git-dir", str(state))
+            command(*GIT, "init", "--bare", str(state))
+        git = (*GIT, "--git-dir", str(state))
         command(*git, "fetch", "--quiet", "--filter=blob:none", "--no-tags",
                 self.repo + ".git", revision)
         ref = "refs/runtime-base/v" + version.removeprefix("v")

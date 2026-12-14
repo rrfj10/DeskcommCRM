@@ -64,6 +64,8 @@ describe("observador do Swarm → contrato real do rodapé", () => {
   it("a imagem do setup distribui o observador e suas dependências", () => {
     const dockerfile = readFileSync("deploy/portainer/imagens/setup.Dockerfile", "utf8");
     expect(dockerfile).toContain("python3 git");
+    expect(dockerfile).toMatch(/apk add[^\n]*\btini\b/);
+    expect(dockerfile).toContain('ENTRYPOINT ["/sbin/tini", "-s", "--", "bash", "/setup.sh"]');
     expect(dockerfile).toContain("COPY deploy/portainer/imagens/runtime.py /runtime.py");
   });
   it("o CI identifica os três artefatos com versão semântica e revisão completa", () => {
