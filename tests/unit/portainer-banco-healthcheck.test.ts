@@ -25,8 +25,9 @@ function blocoDoServico(stack: string, nome: string): string {
 
 function campo(bloco: string, nome: string): string {
   const achado = bloco.match(new RegExp(`\\n {6}${nome}: ([^\\n]+)`));
-  expect(achado, `healthcheck sem ${nome}`).not.toBeNull();
-  return achado![1].trim();
+  const valor = achado?.[1];
+  expect(valor, `healthcheck sem ${nome}`).toBeDefined();
+  return (valor ?? "").trim();
 }
 
 describe("healthcheck do banco na stack do Portainer", () => {
