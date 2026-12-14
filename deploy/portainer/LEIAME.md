@@ -130,6 +130,15 @@ O CI reconstrói cada imagem sem cache e só promove a versão se os digests coi
 O deploy automático atualiza app, worker, scheduler e observador; alterações no banco
 ou gateway entram na instalação quando o operador faz Re-pull da stack.
 
+## Healthcheck do banco
+
+O banco roda numa réplica só. Quando o healthcheck reprova, o Swarm mata o contêiner
+e sobe outro, e o CRM fica sem banco até ele voltar. Por isso a stack tolera até
+3 minutos de `pg_isready` sem resposta e dá 5 minutos de carência na subida, tempo para
+o Postgres recuperar o log de transações depois de uma queda. A mudança só chega à
+VPS quando a stack é gerada de novo (`gerar-stack.py`) e colada em
+**Stacks › deskcomm › Editor**.
+
 ## Versão confirmada no rodapé
 
 O serviço `deskcomm_runtime` observa app, worker e scheduler a cada cinco minutos
