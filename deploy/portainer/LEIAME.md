@@ -126,7 +126,9 @@ O Swarm recria um serviço quando o digest da imagem muda. As imagens `deskcomm-
 de commit e sem atestado: o digest só muda quando o conteúdo muda. Assim um Re-pull
 atualiza app, worker, scheduler e observador sem derrubar o Postgres nem o gateway. O
 job **publicar** avisa, para essas duas imagens, se o merge vai recriar o serviço.
-Uma limpeza do cache do CI reconstrói as camadas e muda o digest uma vez.
+O CI reconstrói cada imagem sem cache e só promove a versão se os digests coincidirem.
+O deploy automático atualiza app, worker, scheduler e observador; alterações no banco
+ou gateway entram na instalação quando o operador faz Re-pull da stack.
 
 ## Versão confirmada no rodapé
 

@@ -93,6 +93,13 @@ describe("observador do Swarm → contrato real do rodapé", () => {
     expect(comum).toBeDefined();
     expect(estavel).toContain("provenance: false");
     expect(estavel).toContain("sbom: false");
+    expect(estavel).toContain("SOURCE_DATE_EPOCH=0");
+    expect(estavel).toContain("rewrite-timestamp=true");
+    expect(workflow).toContain("no-cache: true");
+    expect(workflow).toContain("steps.estavel.outputs.digest");
+    expect(workflow).toContain("steps.reproducao.outputs.digest");
+    expect(workflow).toContain('"$PRIMEIRO" != "$SEGUNDO"');
+    expect(workflow).toContain("o deploy automático não atualiza este serviço");
     expect(estavel).not.toMatch(/image\.revision|image\.version|APP_VERSION|github\.sha|run_id|run_number/);
     expect(comum).toContain("org.opencontainers.image.revision=${{ github.sha }}");
   });
