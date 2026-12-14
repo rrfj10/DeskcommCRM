@@ -77,4 +77,30 @@ describe("observador do Swarm → contrato real do rodapé", () => {
       "org.opencontainers.image.source=https://github.com/${{ github.repository }}",
     );
   });
+  it("banco e gateway não mudam de digest sem mudar de conteúdo", () => {
+    // Digest novo faz o Swarm recriar o serviço: cada Re-pull reiniciava o
+    // Postgres e o gateway só porque o commit ou o horário do build mudou.
+    const workflow = readFileSync(".github/workflows/imagens-3f-custom.yml", "utf8");
+    for (const nome of ["deskcomm-db", "deskcomm-gw"]) {
+      expect(workflow).toMatch(
+        new RegExp(`- name: ${nome}\\n\\s+dockerfile: [^\\n]+\\n\\s+estavel: true\\n`),
+      );
+    }
+    const passos = workflow.split(/\n(?=      - name: )/);
+    const estavel = passos.find((p) => p.includes("if: ${{ matrix.estavel }}"));
+    const comum = passos.find((p) => p.includes("if: ${{ !matrix.estavel }}"));
+    expect(estavel).toBeDefined();
+    expect(comum).toBeDefined();
+    expect(estavel).toContain("provenance: false");
+    expect(estavel).toContain("sbom: false");
+    expect(estavel).toContain("SOURCE_DATE_EPOCH=0");
+    expect(estavel).toContain("rewrite-timestamp=true");
+    expect(workflow).toContain("no-cache: true");
+    expect(workflow).toContain("steps.estavel.outputs.digest");
+    expect(workflow).toContain("steps.reproducao.outputs.digest");
+    expect(workflow).toContain('"$PRIMEIRO" != "$SEGUNDO"');
+    expect(workflow).toContain("o deploy automático não atualiza este serviço");
+    expect(estavel).not.toMatch(/image\.revision|image\.version|APP_VERSION|github\.sha|run_id|run_number/);
+    expect(comum).toContain("org.opencontainers.image.revision=${{ github.sha }}");
+  });
 });
