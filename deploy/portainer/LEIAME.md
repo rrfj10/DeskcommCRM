@@ -119,6 +119,15 @@ a imagem e recriar a tarefa para recebê-la. `--init` no serviço pode coexistir
 o Tini da imagem: ele é registrado como subreaper (`-s`) e recolhe os órfãos mesmo sem ser o PID 1. Monitore os PIDs após a atualização: a recriação, por si só, não
 comprova que um acúmulo recorrente foi resolvido.
 
+## Re-pull sem reiniciar o banco
+
+O Swarm recria um serviço quando o digest da imagem muda. As imagens `deskcomm-db` e
+`deskcomm-gw` são o upstream fixado mais arquivos com checksum, e saem do CI sem rótulo
+de commit e sem atestado: o digest só muda quando o conteúdo muda. Assim um Re-pull
+atualiza app, worker, scheduler e observador sem derrubar o Postgres nem o gateway. O
+job **publicar** avisa, para essas duas imagens, se o merge vai recriar o serviço.
+Uma limpeza do cache do CI reconstrói as camadas e muda o digest uma vez.
+
 ## Versão confirmada no rodapé
 
 O serviço `deskcomm_runtime` observa app, worker e scheduler a cada cinco minutos
