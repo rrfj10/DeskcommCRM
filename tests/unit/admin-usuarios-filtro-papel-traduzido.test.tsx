@@ -26,7 +26,7 @@ vi.mock("@/components/ui/select", async (importOriginal) => ({
 
 vi.mock("@/hooks/useAdminUsers", () => ({
   useAdminUsers: () => ({
-    data: { pages: [{ data: [] }] },
+    data: { data: [], meta: { total: 0, page: 1 } },
     isLoading: false,
     hasNextPage: false,
     isFetchingNextPage: false,
@@ -35,7 +35,7 @@ vi.mock("@/hooks/useAdminUsers", () => ({
 }));
 
 vi.mock("@/hooks/useAdminTenants", () => ({
-  useAdminTenants: () => ({ data: { pages: [{ data: [] }] } }),
+  useAdminTenantsTodos: () => ({ data: [] }),
 }));
 
 function placeholdersNoIdioma(locale: "pt-BR" | "es") {

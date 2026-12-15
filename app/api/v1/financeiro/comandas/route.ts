@@ -30,6 +30,9 @@ export const dynamic = "force-dynamic";
 
 const LIMITE_PADRAO = 50;
 const LIMITE_MAXIMO = 200;
+/** Modo página (a tela): tamanhos do rodapé padronizado. */
+const POR_PAGINA_PADRAO = 20;
+const POR_PAGINA_MAXIMO = 100;
 /** Quantas comandas entram em cada consulta de itens: o `.in` não cresce sem teto. */
 const COMANDAS_POR_LOTE = 50;
 /** Teto de linhas por resposta do PostgREST (`max_rows`): o tamanho da página dos itens. */
