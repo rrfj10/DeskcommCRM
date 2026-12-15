@@ -68,7 +68,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       lead_id: leadId,
     } = parsed.data;
     const colunas =
-      "id, lead_id, titulo, status, total_cents, moeda, numero, ano, versao, valid_until, created_at, drafted_by_agent_id";
+      "id, lead_id, titulo, status, total_cents, pricing_status, moeda, numero, ano, versao, valid_until, created_at, drafted_by_agent_id";
     const base = (contar: boolean) => {
       let query = supabase
         .from("crm_proposals")
@@ -131,7 +131,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   let q = supabase
     .from("crm_proposals")
     .select(
-      "id, lead_id, titulo, status, total_cents, moeda, numero, ano, versao, valid_until, created_at, drafted_by_agent_id",
+      "id, lead_id, titulo, status, total_cents, pricing_status, moeda, numero, ano, versao, valid_until, created_at, drafted_by_agent_id",
     )
     .eq("organization_id", authz.organizationId)
     .order("created_at", { ascending: false })
@@ -276,10 +276,15 @@ export async function POST(req: NextRequest): Promise<Response> {
         .eq("lead_id", input.lead_id)
         .eq("status", "rascunho")
         .maybeSingle();
-      return fail("validation_failed", t("Este negócio já tem um rascunho de proposta aberto."), 409, {
-        requestId,
-        ...(vencedor ? { details: { rascunho_aberto_id: vencedor.id } } : {}),
-      });
+      return fail(
+        "validation_failed",
+        t("Este negócio já tem um rascunho de proposta aberto."),
+        409,
+        {
+          requestId,
+          ...(vencedor ? { details: { rascunho_aberto_id: vencedor.id } } : {}),
+        },
+      );
     }
     return fail("internal_error", t("Falha ao criar a proposta."), 500, { requestId });
   }

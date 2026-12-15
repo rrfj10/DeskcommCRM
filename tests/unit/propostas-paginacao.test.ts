@@ -15,6 +15,7 @@ function banco() {
       id: `p${String(i).padStart(2, "0")}`,
       organization_id: "org-a",
       status: "rascunho",
+      pricing_status: "catalog",
       drafted_by_agent_id: "ag",
       created_at: `2026-12-${String(25 - i).padStart(2, "0")}T00:00:00Z`,
     })),
@@ -22,11 +23,13 @@ function banco() {
       id: `r${String(i).padStart(2, "0")}`,
       organization_id: "org-a",
       status: "enviada",
+      pricing_status: "manual",
       drafted_by_agent_id: null,
       created_at: `2026-11-${String(20 - i).padStart(2, "0")}T00:00:00Z`,
     })),
     {
       id: "outra",
+      pricing_status: "missing",
       organization_id: "org-b",
       status: "rascunho",
       drafted_by_agent_id: "ag",
@@ -37,10 +40,12 @@ function banco() {
     from: () => {
       const filtros: Array<(r: (typeof linhas)[number]) => boolean> = [];
       let head = false;
+      let colunas: string[] = [];
       let inicio = 0;
       let fim = Infinity;
       const query = {
         select: (_col: string, opts?: { head?: boolean }) => {
+          colunas = _col.split(",").map((col) => col.trim());
           head = !!opts?.head;
           return query;
         },
@@ -57,6 +62,10 @@ function banco() {
           return query;
         },
         order: () => query,
+        limit: (limite: number) => {
+          fim = limite - 1;
+          return query;
+        },
         range: (de: number, ate: number) => {
           inicio = de;
           fim = ate;
@@ -65,7 +74,15 @@ function banco() {
         then: (resolve: (v: unknown) => unknown) => {
           const filtradas = linhas.filter((r) => filtros.every((f) => f(r)));
           return Promise.resolve({
-            data: head ? null : filtradas.slice(inicio, fim + 1),
+            data: head
+              ? null
+              : filtradas
+                  .slice(inicio, fim + 1)
+                  .map((linha) =>
+                    Object.fromEntries(
+                      Object.entries(linha).filter(([col]) => colunas.includes(col)),
+                    ),
+                  ),
             count: filtradas.length,
             error: null,
           }).then(resolve);
@@ -93,4 +110,17 @@ describe("GET propostas paginadas", () => {
     ]);
     expect(body.data[5].id).toBe("r00");
   });
+  it.each(["?page=2&limit=20", "?page=1&limit=20&order_by=created_at", ""])(
+    "devolve a situação de precificação também no modo %s",
+    async (query) => {
+      auth.supabase = banco();
+      const res = await GET(new NextRequest(`http://localhost/api/v1/proposals${query}`));
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.data.length).toBeGreaterThan(0);
+      for (const linha of body.data) {
+        expect(linha.pricing_status).toBe(linha.id.startsWith("p") ? "catalog" : "manual");
+      }
+    },
+  );
 });
