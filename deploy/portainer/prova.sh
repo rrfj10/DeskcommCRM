@@ -34,7 +34,7 @@ docker service create -q --name traefik_traefik --network dcnet \
   --certificatesresolvers.letsencryptresolver.acme.storage=/tmp/acme.json >/dev/null
 
 passo gerar
-python3 "$DIR/gerar-stack.py" --domain "$D" --owner dono@example.com --traefik-network dcnet \
+python3 "$DIR/gerar-stack.py" --nova-instalacao --domain "$D" --owner dono@example.com --traefik-network dcnet \
   --certresolver letsencryptresolver --version "$VERSAO" --image-owner "$DONO" --saida "$S" >/dev/null
 docker stack deploy --with-registry-auth --detach=true -c "$S/stack.yml" deskcomm | tail -3
 

@@ -130,12 +130,14 @@ services:
     volumes:
       - db-data:/var/lib/postgresql/data
       - db-config:/etc/postgresql-custom
+    # Réplica única: reprovar aqui faz o Swarm matar o banco e derrubar o CRM.
+    # Tolera 3 min de lentidão e dá 5 min para recuperar o log após uma queda.
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 60s
+      interval: 10s
+      timeout: 10s
+      retries: 18
+      start_period: 300s
     networks:
       interno:
         aliases: [supabase-db]

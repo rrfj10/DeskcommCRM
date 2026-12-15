@@ -16,7 +16,7 @@ Voz e telefonia (wacalls, asterisk, voice-agent) não entram.
 No seu computador, na raiz do repositório:
 
 ```bash
-python3 deploy/portainer/gerar-stack.py --domain SEU_DOMINIO --owner SEU_EMAIL \
+python3 deploy/portainer/gerar-stack.py --nova-instalacao --domain SEU_DOMINIO --owner SEU_EMAIL \
   --traefik-network REDE_DO_TRAEFIK --certresolver SEU_CERTRESOLVER
 pbcopy < deploy/portainer/privado/stack.yml
 ```
@@ -129,6 +129,23 @@ job **publicar** avisa, para essas duas imagens, se o merge vai recriar o servi�
 O CI reconstrói cada imagem sem cache e só promove a versão se os digests coincidirem.
 O deploy automático atualiza app, worker, scheduler e observador; alterações no banco
 ou gateway entram na instalação quando o operador faz Re-pull da stack.
+
+## Healthcheck do banco
+
+O banco roda numa réplica só. Quando o healthcheck reprova, o Swarm mata o contêiner
+e sobe outro, e o CRM fica sem banco até ele voltar. Por isso a stack tolera até
+3 minutos de `pg_isready` sem resposta e dá 5 minutos de carência na subida, tempo para
+o Postgres recuperar o log de transações depois de uma queda. A mudança só chega à
+VPS quando a stack é gerada de novo (`gerar-stack.py`) e colada em
+**Stacks › deskcomm › Editor**.
+
+## Gerar a stack de novo sem trocar as chaves
+
+O gerador reaproveita `deploy/portainer/privado/chaves.env`. Para atualizar uma
+instalação, rode-o **sem** `--nova-instalacao`: se o arquivo não estiver lá, ele recusa
+em vez de criar chaves novas, que deixariam o banco, os logins e os dados cifrados
+inacessíveis. Restaure o `chaves.env` original antes de gerar. `--nova-instalacao`
+serve só para a primeira instalação.
 
 ## Versão confirmada no rodapé
 

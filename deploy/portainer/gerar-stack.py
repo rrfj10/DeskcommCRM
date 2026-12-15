@@ -4,7 +4,7 @@
 Rode no seu computador. Stack e chaves ficam em deploy/portainer/privado/, que o Git
 ignora, e rodar de novo reaproveita as chaves.
 
-    python3 deploy/portainer/gerar-stack.py --domain crm.empresa.com.br \
+    python3 deploy/portainer/gerar-stack.py --nova-instalacao --domain crm.empresa.com.br \
       --owner voce@empresa.com.br --traefik-network dcnet \
       --certresolver letsencryptresolver
 """
@@ -64,6 +64,7 @@ def gravar(caminho, texto):
 
 def main():
     a = argparse.ArgumentParser(description="Gera a stack do Portainer.")
+    a.add_argument("--nova-instalacao", action="store_true", help="autoriza criar chaves para uma instalação nova")
     a.add_argument("--domain", required=True)
     a.add_argument("--owner", required=True)
     a.add_argument("--traefik-network", required=True)
@@ -81,6 +82,8 @@ def main():
         linhas = arquivo.read_text(encoding="utf-8").splitlines()
         chaves = dict(l.split("=", 1) for l in linhas if "=" in l)
     else:
+        if not o.nova_instalacao:
+            raise SystemExit("ERRO: chaves.env ausente. Restaure as chaves originais para atualizar; use --nova-instalacao somente para uma instalação nova.")
         chaves = chaves_novas()
         gravar(arquivo, "".join(f"{k}={v}\n" for k, v in chaves.items()))
 
