@@ -259,6 +259,22 @@ const GATILHO_ESPERADO: Record<string, { condicao: string | null; efeito: string
       "obrigatório. Se não rodar, uma imagem sem o driver só aparece quando alguém conecta um MySQL na VPS.",
   },
 
+  "sync-oficial.yml::validar": {
+    condicao: "github.event_name == 'pull_request'",
+    efeito:
+      "Testa o sincronizador em clones descartáveis sem credenciais nos PRs da automação. " +
+      "Sem ele, preservação de commits e recuperação de conflitos não são verificadas no CI.",
+  },
+  "sync-oficial.yml::preparar-pr": {
+    condicao:
+      "github.event_name != 'pull_request' && github.repository == 'rrfj10/DeskcommCRM' && " +
+      "(vars.SYNC_OFICIAL_LIGADO == '1' || github.event_name == 'workflow_dispatch')",
+    efeito:
+      "Prepara o PR da main oficial para aprovação manual no fork. É ligado pela instalação " +
+      "ou por execução manual; desligado, não há novas sincronizações automáticas. " +
+      "A condição impede mutações durante a validação de PRs e em outros repositórios.",
+  },
+
   // --- e o que legitimamente tem interruptor -----------------------------------
   "acolhida.yml::acolher": {
     condicao:

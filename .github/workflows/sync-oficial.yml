@@ -10,6 +10,7 @@ on:
       - '.github/workflows/sync-oficial.yml'
       - 'scripts/automation/sync_oficial.py'
       - 'tests/automation/test_sync_oficial.py'
+      - 'tests/unit/gatilho-dos-jobs-de-entrega.test.ts'
 
 permissions:
   contents: read
