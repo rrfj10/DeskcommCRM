@@ -22,6 +22,14 @@ vi.mock("@/hooks/team/useTeamInvites", () => ({
 vi.mock("@/hooks/team/useResendInvite", () => ({ useResendInvite: () => ({ isPending: false }) }));
 vi.mock("@/hooks/team/useRevokeInvite", () => ({ useRevokeInvite: () => ({ isPending: false }) }));
 
+vi.mock("@/hooks/channels/useChannelSessions", () => ({
+  useChannelSessions: () => ({ data: [] }),
+  channelLabel: () => "Canal",
+}));
+vi.mock("@/hooks/team/useSendInviteWhatsapp", () => ({
+  useSendInviteWhatsapp: () => ({ isPending: false }),
+}));
+
 describe("tabela de convites", () => {
   it("ordena todos os convites antes de dividi-los em páginas", async () => {
     const user = userEvent.setup();
