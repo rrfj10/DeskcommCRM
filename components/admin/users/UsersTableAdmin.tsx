@@ -70,7 +70,7 @@ export function UsersTableAdminSkeleton() {
       <Table>
         <TableHeader>
           <TableRow>
-            {["Email", t("Nome"), "Tenant", "Role", t("Último acesso"), t("Status"), ""].map(
+            {[t("E-mail"), t("Nome"), "Tenant", t("Papel"), t("Último acesso"), t("Status"), ""].map(
               (h) => (
                 <TableHead key={h}>{h}</TableHead>
               ),
@@ -154,10 +154,10 @@ export function UsersTableAdmin({
         <Table>
           <TableHeader>
             <TableRow>
-              {cabecalho("email", "Email")}
+              {cabecalho("email", t("E-mail"))}
               {cabecalho("full_name", t("Nome"), "w-[160px]")}
               {cabecalho("tenant_name", "Tenant", "w-[160px]")}
-              {cabecalho("role", "Role", "w-[100px]")}
+              {cabecalho("role", t("Papel"), "w-[100px]")}
               {cabecalho("last_sign_in_at", t("Último acesso"), "w-[160px]")}
               {cabecalho("status", t("Status"), "w-[100px]")}
               <TableHead className="w-[60px]" />

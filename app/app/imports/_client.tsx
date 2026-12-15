@@ -14,8 +14,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
+import { useActiveOrg, useUser } from "@/hooks/auth/AuthProvider";
 import { useT } from "@/hooks/i18n/useT";
 import { neutralizarFormula } from "@/lib/csv/neutralizar-formula";
+import { roleAtLeast } from "@/lib/auth/types";
+import { rotuloDoMembro } from "@/lib/users/rotulo-do-atendente";
 
 interface BatchRow {
   id: string;
@@ -40,6 +43,7 @@ export interface Previa {
     repetidas: number;
     sem_telefone: number;
     invalidas: number;
+    invalidas_por_causa?: { cnpj: number; telefone: number; vazia: number };
   };
   headers: string[];
   linhas_fora: Array<{
@@ -82,8 +86,20 @@ export function csvDasLinhasDeFora(p: Previa, t: (s: string) => string): string 
   return "\uFEFF" + [cabecalho.map(aspas).join(","), ...linhas].join("\r\n");
 }
 
+interface Membro {
+  user_id: string;
+  role: string;
+  full_name: string | null;
+}
+
 export function ImportsListClient() {
   const t = useT();
+  const usuario = useUser();
+  const podeEscolherODono = roleAtLeast(useActiveOrg()?.role, "manager");
+  // A23 parte 2: o dono da carteira dos contatos criados. Padrão: quem importa.
+  // O Atendente só é dono dele mesmo (o servidor também confere); gerente e admin escolhem.
+  const [membros, setMembros] = useState<Membro[]>([]);
+  const [donoId, setDonoId] = useState<string>(usuario.id);
   const [rows, setRows] = useState<BatchRow[]>([]);
   const [pagina, setPagina] = useState(1);
   const [tamanho, setTamanho] = useState(20);
@@ -144,6 +160,14 @@ export function ImportsListClient() {
     };
   }, [load]);
 
+  useEffect(() => {
+    if (!podeEscolherODono) return;
+    void fetch("/api/v1/team/assignable")
+      .then((r) => r.json())
+      .then((j) => setMembros(Array.isArray(j.data) ? (j.data as Membro[]) : []))
+      .catch(() => setMembros([]));
+  }, [podeEscolherODono]);
+
   async function enviar(modo: "previa" | "importar") {
     if (!file) return;
     setUploading(true);
@@ -151,6 +175,7 @@ export function ImportsListClient() {
     const fd = new FormData();
     fd.set("file", file);
     if (modo === "previa") fd.set("previa", "true");
+    else fd.set("dono_user_id", donoId);
     const res = await fetch("/api/v1/imports", { method: "POST", body: fd });
     const json = await res.json();
     setUploading(false);
@@ -162,9 +187,19 @@ export function ImportsListClient() {
       setPrevia(json.data as Previa);
       return;
     }
+    // A carteira é best-effort: o lote grava mesmo se ela falhar. Quem importou precisa
+    // saber quantos contatos ficaram sem dono (-1 = nem a leitura do lote funcionou).
+    const carteira = json.data.carteira as { definidos: number; falhas: number } | undefined;
+    const avisoDaCarteira =
+      !carteira || carteira.falhas === 0
+        ? ""
+        : carteira.falhas < 0
+          ? ` ${t("Não foi possível conferir a carteira: confira o dono dos contatos do lote.")}`
+          : ` ${carteira.falhas} ${t("contatos ficaram sem dono na carteira.")}`;
     setMessage(
       t("Lote processado") +
-        `: ${json.data.successful_rows} ok, ${json.data.conflict_rows} conflitos, ${json.data.failed_rows} falhas.`,
+        `: ${json.data.successful_rows} ok, ${json.data.conflict_rows} conflitos, ${json.data.failed_rows} falhas.` +
+        avisoDaCarteira,
     );
     setFile(null);
     setPrevia(null);
@@ -225,6 +260,13 @@ export function ImportsListClient() {
             {previa.previa.sem_telefone} {t("sem telefone")}, {previa.previa.invalidas}{" "}
             {t("inválidas")}.
           </p>
+          {previa.previa.invalidas > 0 && previa.previa.invalidas_por_causa ? (
+            <p className="text-sm text-muted-foreground" data-testid="invalidas-por-causa">
+              {t("Das inválidas:")} {previa.previa.invalidas_por_causa.cnpj} {t("com CNPJ inválido")},{" "}
+              {previa.previa.invalidas_por_causa.telefone} {t("com telefone inválido")},{" "}
+              {previa.previa.invalidas_por_causa.vazia} {t("linhas em branco")}.
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <Button
               disabled={uploading || previa.previa.novas + previa.previa.anexadas === 0}
@@ -243,6 +285,34 @@ export function ImportsListClient() {
             >
               {t("Baixar o CSV do que ficou de fora")} ({previa.linhas_fora.length})
             </Button>
+          </div>
+          {/* A23 parte 2: de quem ficam os contatos criados. */}
+          <div className="grid max-w-sm gap-1.5">
+            <label className="text-sm font-medium" htmlFor="dono-da-carteira">
+              {t("Dono da carteira dos contatos criados")}
+            </label>
+            {podeEscolherODono ? (
+              <select
+                id="dono-da-carteira"
+                data-testid="dono-da-carteira"
+                className="h-9 rounded-md border bg-background px-2 text-sm"
+                value={donoId}
+                onChange={(e) => setDonoId(e.target.value)}
+              >
+                <option value={usuario.id}>{t("Eu (quem importa)")}</option>
+                {membros
+                  .filter((m) => m.user_id !== usuario.id)
+                  .map((m) => (
+                    <option key={m.user_id} value={m.user_id}>
+                      {rotuloDoMembro(m, t)}
+                    </option>
+                  ))}
+              </select>
+            ) : (
+              <p className="text-sm text-muted-foreground" data-testid="dono-da-carteira">
+                {t("Eu (quem importa)")}
+              </p>
+            )}
           </div>
           <p className="text-xs text-muted-foreground">
             {t(

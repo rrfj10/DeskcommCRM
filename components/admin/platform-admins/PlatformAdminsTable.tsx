@@ -56,7 +56,7 @@ export function PlatformAdminsTableSkeleton() {
               t("Usuário"),
               t("Concedido em"),
               t("Concedido por"),
-              "Scope",
+              t("Escopo"),
               "MFA",
               t("Status"),
               t("Motivo"),
@@ -194,7 +194,7 @@ export function PlatformAdminsTable({ data }: PlatformAdminsTableProps) {
                 </button>
               </TableHead>
               <TableHead className="w-[160px]">{t("Concedido por")}</TableHead>
-              <TableHead className="w-[120px]">Scope</TableHead>
+              <TableHead className="w-[120px]">{t("Escopo")}</TableHead>
               <TableHead className="w-[60px]">MFA</TableHead>
               <TableHead
                 className="w-[90px]"
