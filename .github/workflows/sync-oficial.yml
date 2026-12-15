@@ -1,0 +1,62 @@
+name: Sincronizar projeto oficial
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/sync-oficial.yml'
+      - 'scripts/automation/sync_oficial.py'
+      - 'tests/automation/test_sync_oficial.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-oficial-3f-custom
+  cancel-in-progress: false
+
+jobs:
+  validar:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Testar Git real sem token nem rede
+        run: python3 -m unittest discover -s tests/automation -p 'test_sync_oficial.py' -v
+
+  preparar-pr:
+    if: github.event_name != 'pull_request' && github.repository == 'rrfj10/DeskcommCRM' && (vars.SYNC_OFICIAL_LIGADO == '1' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Conferir token dedicado
+        env:
+          SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+        run: |
+          if [ -z "$SYNC_TOKEN" ]; then
+            echo "::error::Configure UPSTREAM_SYNC_TOKEN conforme docs/runbooks/sync-oficial.md."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preparar identidade e autenticação
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+        run: |
+          git config user.name '3F sync'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+      - name: Testar o sincronizador com repositórios descartáveis
+        run: python3 -m unittest discover -s tests/automation -p 'test_sync_oficial.py' -v
+      - name: Preparar o PR para aprovação manual
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+        run: python3 scripts/automation/sync_oficial.py
