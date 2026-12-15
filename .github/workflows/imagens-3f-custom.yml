@@ -1,0 +1,246 @@
+name: Imagens da 3f-custom
+
+# Publica as imagens do fork, prova a stack num Swarm descartável e, na 3f-custom,
+# chama o webhook do serviço setup no Portainer. Quem aplica o schema e atualiza os
+# serviços é o setup. Fica separado do publish-image.yml, que só reage à main, para
+# a sincronização com o projeto original não dar conflito.
+#
+# Só linux/amd64: é a arquitetura da VPS, e o build leva metade do tempo.
+# Segredo do repositório: PORTAINER_WEBHOOK_SETUP. Sem ele, publica e não atualiza.
+
+on:
+  push:
+    branches: ["3f-custom"]
+  pull_request:
+    branches: ["3f-custom"]
+    paths:
+      - "deploy/portainer/**"
+      - ".github/workflows/imagens-3f-custom.yml"
+
+# Sem cancelar: uma atualização cortada ao meio deixa serviços em versões diferentes.
+concurrency:
+  group: imagens-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  identidade:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      base_version: ${{ steps.base.outputs.base_version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Resolver a release base comprovada
+        id: base
+        run: bash deploy/portainer/identidade-build.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  publicar:
+    # Candidatas de PR só são publicadas por branches deste mesmo fork.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: identidade
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - name: deskcommcrm
+            dockerfile: Dockerfile
+          - name: deskcomm-worker
+            dockerfile: Dockerfile.worker
+          - name: deskcomm-scheduler
+            dockerfile: Dockerfile.scheduler
+          # Estáveis: upstream fixo + arquivos com checksum, nada que dependa do
+          # commit. Sem rótulo de revisão nem atestado, o digest só muda quando
+          # o conteúdo muda; senão todo Re-pull reiniciaria o Postgres e o gateway.
+          - name: deskcomm-db
+            dockerfile: deploy/portainer/imagens/db.Dockerfile
+            estavel: true
+          - name: deskcomm-gw
+            dockerfile: deploy/portainer/imagens/gw.Dockerfile
+            estavel: true
+          - name: deskcomm-setup
+            dockerfile: deploy/portainer/imagens/setup.Dockerfile
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolver versão
+        id: ver
+        run: echo "curta=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build e push
+        if: ${{ !matrix.estavel }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          # A tag móvel só é promovida depois da prova, em outro job.
+          tags: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}:sha-${{ steps.ver.outputs.curta }}
+          build-args: |
+            APP_VERSION=${{ needs.identidade.outputs.base_version }}
+            NODE_HEAP_MB=6144
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.identidade.outputs.base_version }}
+          cache-from: type=gha,scope=3f-custom-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=3f-custom-${{ matrix.name }}
+
+      - name: Build e push (conteúdo estável)
+        id: estavel
+        if: ${{ matrix.estavel }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          tags: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}:sha-${{ steps.ver.outputs.curta }}
+          # O atestado carrega commit e horário: mudaria o digest a cada build.
+          provenance: false
+          sbom: false
+          build-args: |
+            SOURCE_DATE_EPOCH=0
+          outputs: type=image,push=true,rewrite-timestamp=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=3f-custom-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=3f-custom-${{ matrix.name }}
+
+      # Prova sem cache: um digest diferente impediria a promoção e derrubaria
+      # o banco ou o gateway num Re-pull mesmo sem alteração dos arquivos.
+      - name: Reconstruir sem cache e conferir digest
+        id: reproducao
+        if: ${{ matrix.estavel }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          no-cache: true
+          tags: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}:sha-${{ steps.ver.outputs.curta }}
+          provenance: false
+          sbom: false
+          build-args: |
+            SOURCE_DATE_EPOCH=0
+          outputs: type=image,push=true,rewrite-timestamp=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      - name: Exigir digest reproduzível
+        if: ${{ matrix.estavel }}
+        env:
+          PRIMEIRO: ${{ steps.estavel.outputs.digest }}
+          SEGUNDO: ${{ steps.reproducao.outputs.digest }}
+        run: |
+          if [ -z "$PRIMEIRO" ] || [ "$PRIMEIRO" != "$SEGUNDO" ]; then
+            echo "::error::A imagem não é reproduzível sem cache ($PRIMEIRO → $SEGUNDO)."
+            exit 1
+          fi
+
+      - name: Avisar se um Re-pull com a tag promovida recria o serviço; o deploy automático não atualiza este serviço
+        if: ${{ matrix.estavel }}
+        env:
+          NOME: ${{ matrix.name }}
+        run: |
+          imagem="${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/${NOME}"
+          novo="$(docker buildx imagetools inspect "$imagem:sha-${GITHUB_SHA::7}" --format '{{.Manifest.Digest}}')"
+          atual="$(docker buildx imagetools inspect "$imagem:3f-custom" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          if [ "$novo" = "$atual" ]; then
+            echo "::notice::$NOME inalterada ($novo): um Re-pull com a tag promovida não recria o serviço"
+          else
+            echo "::warning::$NOME mudou (${atual:-ausente} → $novo): um Re-pull com a tag promovida recria o serviço; o deploy automático não atualiza este serviço"
+          fi
+
+  provar:
+    needs: publicar
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Conferir recolhimento de processos órfãos
+        run: |
+          imagem="${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/deskcomm-setup:sha-${GITHUB_SHA::7}"
+          teste="$PWD/tests/fixtures/portainer-runtime-reap-linux.py:/test.py:ro"
+          docker run --rm --entrypoint python3 -v "$teste" "$imagem" /test.py --without-init
+          docker run --rm --entrypoint /sbin/tini -v "$teste" "$imagem" -- python3 /test.py
+          # As execuções acima trocam o entrypoint; a imagem publicada precisa ter o mesmo.
+          entrada="$(docker image inspect --format '{{json .Config.Entrypoint}}' "$imagem")"
+          [ "$entrada" = '["/sbin/tini","-s","--","bash","/setup.sh"]' ] || { echo "entrypoint inesperado: $entrada"; exit 1; }
+
+      - name: Subir a stack e conferir
+        run: bash deploy/portainer/prova.sh "sha-${GITHUB_SHA::7}" "$GITHUB_REPOSITORY_OWNER"
+
+  promover:
+    # A prova de um PR nunca move a tag consumida por instalações existentes.
+    if: github.event_name == 'push' && github.ref_name == '3f-custom'
+    needs: provar
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Promover as imagens aprovadas para 3f-custom
+        env:
+          IMAGE_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          versao="sha-${GITHUB_SHA::7}"
+          for nome in deskcommcrm deskcomm-worker deskcomm-scheduler deskcomm-db deskcomm-gw deskcomm-setup; do
+            imagem="ghcr.io/$IMAGE_OWNER/$nome"
+            docker buildx imagetools create --prefer-index=false --tag "$imagem:3f-custom" "$imagem:$versao"
+          done
+
+  implantar:
+    needs: promover
+    if: github.ref_name == '3f-custom'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Chamar o setup no Portainer
+        env:
+          WEBHOOK: ${{ secrets.PORTAINER_WEBHOOK_SETUP }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "::warning::Falta o segredo PORTAINER_WEBHOOK_SETUP: VPS não atualizada."
+            exit 0
+          fi
+          curl -fsS -o /dev/null -X POST --max-time 120 "$WEBHOOK"

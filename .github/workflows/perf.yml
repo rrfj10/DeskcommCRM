@@ -2,7 +2,7 @@ name: perf
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 3f-custom]
   push:
     branches: [main]
 

@@ -410,6 +410,10 @@ export const DICIONARIO: Traducoes = {
   "Organizações clientes": { es: "Organizaciones clientes" },
   "Crie e administre os clientes da sua agência.": { es: "Crea y administra los clientes de tu agencia." },
   "Carregando organizações…": { es: "Cargando organizaciones…" },
+  "Primeiro aguardando revisão": { es: "Primero las que esperan revisión" },
+  "Não foi possível carregar as importações.": { es: "No se pudieron cargar las importaciones." },
+  "Não foi possível carregar as pessoas.": { es: "No se pudieron cargar las personas." },
+  "Não foi possível carregar as empresas.": { es: "No se pudieron cargar las empresas." },
   "Não foi possível carregar as organizações.": { es: "No se pudieron cargar las organizaciones." },
   "Criar organização cliente": { es: "Crear organización cliente" },
   "Identificador": { es: "Identificador" },
@@ -12317,6 +12321,9 @@ export const DICIONARIO: Traducoes = {
   "Importação interrompida.": { es: "Importación interrumpida." },
   "Ainda não enviadas: a partir da linha": { es: "Aún no enviadas: a partir de la fila" },
   "A importação parou a partir da linha": { es: "La importación se detuvo a partir de la fila" },
+  "Esse lote pode ter entrado em parte — confira o funil antes de continuar, para não duplicar negócios.": {
+    es: "Ese lote puede haber entrado en parte — revisa el embudo antes de continuar, para no duplicar negocios.",
+  },
   "Resposta inesperada do servidor.": { es: "Respuesta inesperada del servidor." },
   "O servidor não respondeu como esperado.": { es: "El servidor no respondió como se esperaba." },
   "Uma linha da planilha é grande demais para importar. Reduza o conteúdo dela e tente novamente. Linha:": {
@@ -12828,6 +12835,14 @@ export const DICIONARIO: Traducoes = {
     es: "No se pudo cambiar la contraseña ahora. Inténtalo de nuevo.",
   },
   "Erro ao carregar membros.": { es: "Error al cargar miembros." },
+  "Erro ao carregar usuários.": { es: "Error al cargar usuarios." },
+  "A paginação considera os contatos carregados.": { es: "La paginación considera los contactos cargados." },
+  "A paginação considera as campanhas carregadas.": { es: "La paginación considera las campañas cargadas." },
+  "Erro ao carregar lançamentos.": { es: "Error al cargar movimientos." },
+  "Erro ao carregar chamadas.": { es: "Error al cargar llamadas." },
+  "Erro ao carregar importação.": { es: "Error al cargar la importación." },
+  "Erro ao carregar incidentes.": { es: "Error al cargar incidentes." },
+  "Erro ao carregar tenants.": { es: "Error al cargar empresas." },
   "Nenhum membro ativo.": { es: "No hay miembros activos." },
   "Membro": { es: "Miembro" },
   "Papel de": { es: "Rol de" },
@@ -13326,6 +13341,9 @@ export const DICIONARIO: Traducoes = {
   },
   "Para aplicar agora, rode isto na VPS:": {
     es: "Para aplicar ahora, ejecuta esto en el VPS:",
+  },
+  "Para aplicar agora, no Portainer abra Services, escolha o serviço setup desta stack e clique em Update the service com Force update.": {
+    es: "Para aplicarlo ahora, en Portainer abre Services, elige el servicio setup de esta stack y haz clic en Update the service con Force update.",
   },
   "Com o Supabase separado, o cadastro direto não acompanha a troca sozinho: o CRM já segue o modo novo, mas o Supabase continua com o modo anterior. Esta tela só avisa — nada é corrigido aqui.": {
     es: "Con Supabase separado, el registro directo no acompaña el cambio por sí solo: el CRM ya sigue el modo nuevo, pero Supabase sigue con el modo anterior. Esta pantalla solo avisa: aquí no se corrige nada.",

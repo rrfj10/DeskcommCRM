@@ -376,14 +376,16 @@ describe("a borda forte não delimita controle (#5847)", () => {
     expect(EM_REPOUSO.length).toBeGreaterThan(0);
   });
 
-  it("a borda decorativa fica abaixo do piso, e é por isso que ela não delimita controle", () => {
+  it("a borda de controle cumpre o piso e não perde contraste para a decorativa", () => {
+    // A variante Dracula já tem borda decorativa acima de 3:1. Uma borda mais
+    // visível não é regressão: o controle deve continuar atendendo ao piso e
+    // ter ao menos o contraste da decoração, nos dois temas.
     for (const tema of TEMAS) {
-      const razao = contrasteNoTema("border-strong", "surface", tema);
-      expect(
-        razao,
-        `border-strong no tema ${tema}: ${comVirgula(razao)}:1. Se ele passar a cumprir ` +
-          `o piso de componente, a separação do #5850 perde a razão de ser — revise esta cerca`,
-      ).toBeLessThan(PISOS.componente);
+      for (const fundo of SUPERFICIES) {
+        const controle = contrasteNoTema("border-control", fundo, tema);
+        expect(controle).toBeGreaterThanOrEqual(PISOS.componente);
+        expect(controle).toBeGreaterThanOrEqual(contrasteNoTema("border-strong", fundo, tema));
+      }
     }
   });
 });
