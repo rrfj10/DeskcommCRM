@@ -8,6 +8,379 @@ Se você roda o DeskcommCRM numa VPS, **leia a seção da versão para a qual es
 
 ## [Não lançado]
 
+## [1.154.0] — 2026-12-17
+
+### Adicionado
+
+- **Foto por SMS (MMS) — a imagem que o cliente manda por SMS aparece na conversa** Quando o cliente manda uma foto por SMS (MMS), ela agora entra na conversa da
+  Inbox como imagem, e não só como aviso de que havia mídia. Cada foto vira uma
+  mensagem própria, e o texto que veio junto fica como legenda da primeira. O
+  arquivo é baixado da conta de SMS da própria conexão e guardado no CRM, como
+  as mídias do WhatsApp. O envio continua só texto: mandar foto por SMS fica para
+  depois. Nada muda para quem já usa o canal, além de as fotos passarem a
+  aparecer. Contribuição de @edgariamaguti (#6418, a partir da #4415).
+
+- **webhook do negócio ganho leva os itens da comanda ligada (hoje, no Reenviar)** O evento de saída `lead.won` passa a trazer `data.items` quando o negócio tem venda (comanda) ligada: descrição, quantidade, preço unitário, desconto e total de cada item, numa lista fechada de campos que deixa de fora atendente, comissão e ids internos. Sem venda ligada, a chave não sai e o corpo fica como era.
+
+  Hoje `items` só chega no **Reenviar** (ou num negócio ganho de novo), e traz um item só, "Negócio · Funil", com o valor do negócio: a comanda nasce no próprio ganho, depois de a automação disparar, e isso pede o módulo financeiro instalado e a opção "Abrir comanda ao ganhar um negócio neste funil" ligada. O pedido ainda não sai sozinho na primeira entrega; para isso faltam duas coisas que ainda não existem: a venda com itens (#4860) e ela existir antes de a automação disparar. O guia de webhooks de saída ganhou a seção dos itens e o esboço de um receptor de impressão, marcado como receita que ainda não funciona sozinha.
+
+  Contribuição de @webtecnica (#6495, a partir da #5726).
+
+- **A avaliação do revisor de promessas passa a cobrir as respostas com base na política da empresa** Nada muda no atendimento. Antes de trocar o modelo que confere as promessas do agente, a equipe técnica agora testa também as respostas apoiadas no catálogo, na base de conhecimento e na memória da empresa: repetir a política tem de passar, e prometer além dela tem de ser barrado. Contribuição de @davidcelekli (#6469).
+
+- **A previsão mostra quanto dela vem de negócios com a data prevista vencida** Em Desempenho, o quadro Previsão ganhou uma linha com os negócios abertos cuja data prevista de fechamento já passou, por moeda e com a mensalidade separada do valor único. Eles continuam somados nos meses, como antes: a linha só mostra que parte da previsão depende de uma data que não se cumpriu, para você atualizar a data ou encerrar o negócio. O dia é o do fuso da sua empresa, e o que vence hoje ainda não conta como vencido. Contribuição de @davidcelekli (#6471).
+
+### Alterado
+
+- **Cada navegador baixa só os textos do idioma que usa** O catálogo em inglês, de cerca de 1,7 MB antes da compressão, ia para o navegador de todo mundo,
+  inclusive de quem usa o sistema em português ou em espanhol. Agora cada catálogo é um arquivo à
+  parte, baixado só por quem usa aquele idioma. A tela não muda: ela espera o catálogo antes de
+  aparecer, sem piscar em português, e a troca de idioma continua valendo na hora.
+
+  Contribuição de @rapyogo (#6411, a partir da #6284).
+
+### Corrigido
+
+- **SMS — o cartão "Receber as respostas" diz se o número aponta mesmo para o CRM** Depois de recarregar Conexões › SMS, o cartão "Receber as respostas" afirmava
+  que o número já tinha sido apontado para o CRM, mesmo quando não estava. Agora
+  a tela pergunta à conta de SMS para onde o número entrega as mensagens: se for
+  o CRM, o cartão confirma; se for outro endereço, mostra o aviso com a URL para
+  colar; se a conta não responder, ele só explica onde colar a URL, sem afirmar
+  nada. O selo também deixou de mostrar "Não conectado" por um instante antes de
+  a página carregar. Contribuição de @edgariamaguti (#6418, a partir da #4415).
+
+- **O WAHA do ambiente de desenvolvimento passa a fixar a mesma versão da produção** O `docker-compose.yml` — o `docker compose up -d` de quem desenvolve — subia `devlikeapro/waha:noweb`, uma tag **móvel**: a versão que rodava era a que o upstream tivesse publicado naquele dia. Foi assim que a 2026.7.2 chegou sem nenhum PR e, em 30/11/2026, o WhatsApp passou a recusar o WhatsApp Web que ela anuncia (`2.3000.1043857760`): a sessão NOWEB conectava, tentava registrar o dispositivo e caía em `Connection Failure` antes de chegar ao QR, com o diálogo de Conexões parado em «Preparando o código…». A produção já tinha saído dessa versão (hoje `latest-2026.11.1` em x86 e `noweb-arm-2026.11.1` em ARM64, com `WAHA_NOWEB_WA_VERSION=auto-web`); faltava o ambiente de desenvolvimento. Ele agora usa `noweb-2026.11.1`, a mesma versão, e `tests/unit/waha-versao-canonica.test.ts` compara por regex todos os pontos que declaram a imagem — compose de desenvolvimento, de produção, o local, o workflow de e2e e o kit do instalador — reprovando tag sem versão, versão divergente e as versões já provadas quebradas (2026.7.2, recusada pelo WhatsApp; 2026.10.1, que conecta e envia mas para de receber no NOWEB). Para quem já roda nada muda: a produção e o instalador continuam na 2026.11.1, e o `.env` de quem instalou não é tocado.
+
+  O que a cerca **não** prova: ela lê configuração, não protocolo. Que a sessão chega a `SCAN_QR_CODE` e que o número pareia continua dependendo de um WhatsApp real e de a versão do WhatsApp Web anunciada estar aceita — por isso o `WAHA_NOWEB_WA_VERSION=auto-web` segue no compose, e nenhum teste desta suíte substitui uma leitura de QR de verdade.
+
+  Contribuição de @webtecnica (#6189), a partir do relato de @pawatecnologia na issue #5524.
+
+- **A lista de espera respeita a união de fichas durante a oferta de uma vaga** Se duas fichas forem unidas enquanto a lista de espera tenta reservar uma vaga, o compromisso já não fica na ficha antiga. A inscrição continua na fila e pode receber uma nova oferta na ficha que ficou.
+
+  Contribuição de @samirhvbr (#6451), a partir do relato de @angelusbr na issue #6129.
+
+- **Campanhas avisam quando falta uma das horas de envio** Antes, ao preencher só uma das horas, a campanha podia começar a enviar na hora. Agora, para salvar, iniciar ou retomar o envio, preencha as duas horas ou deixe ambas em branco. A tela explica que esse horário se repete todos os dias e não agenda a campanha para uma data específica.
+
+  Contribuição de @samirhvbr (#6444, a partir da #6145).
+
+- **As regras da Meta cabem na tela do celular e explicam os dados do contato em inglês** Em Configurações › Conversões, o botão para usar as etapas recomendadas fica dentro do cartão da Meta mesmo em telas estreitas. Quem usa o CRM em inglês também vê no seu idioma quais dados do contato pode enviar ou exigir em cada etapa.
+
+  Contribuição de @samirhvbr (#6452, a partir da #6226).
+
+- **O caixa da comanda cai no mesmo dia da organização que a venda** Quando a comanda era finalizada num horário em que o fuso da organização e o do servidor estavam em dias diferentes (por exemplo, uma VPS em UTC e uma empresa em Pacific/Auckland), o relatório mostrava a venda num dia e o dinheiro no outro: a venda já usava o dia civil da empresa, mas o caixa que ela gerava nascia no dia do servidor. Agora as entradas automáticas — a comanda finalizada, o estorno e a baixa de parcela de honorários — gravam a data no dia civil da organização no instante do movimento, pela mesma régua do relatório.
+
+  A data escolhida à mão nos lançamentos e nas recorrências continua valendo, o padrão da coluna não mudou e os lançamentos antigos não foram reescritos. Nenhuma ação para quem opera a VPS.
+
+  Contribuição de @webtecnica (#6359, a partir da #6240).
+
+- **O cartão de Proxy padrão da empresa aparece em inglês** Com a interface em English, o cartão **Conexões › Proxy padrão da empresa** seguia em
+  português — título, explicação, campos, dica de formato, avisos e toasts — porque
+  treze frases de `components/connections/ProxyPadraoDaEmpresa.tsx` não tinham entrada
+  em `lib/i18n/traducoes/en.json`. Agora elas têm e o cartão fica em inglês de ponta a ponta.
+  Nada muda para quem usa o sistema em português.
+
+  Contribuição de @lx3133584 (#6465, a partir da #6407).
+
+- **Painel de vendas em inglês** Com a tela em inglês, o painel de vendas (cartões, gráfico, avisos, rankings e lista de vendas recentes) agora aparece em inglês em vez de ficar em português. Contribuição de @akx-vishnu (#6472, a partir da #6409).
+
+- **O bloco Quem pode mexer na agenda dos colegas aparece em inglês** Com a interface em English, o bloco **Configurações › Agenda › Quem pode mexer na agenda dos colegas** seguia em português: título, opções Todos, Ninguém e Por setor, escolha de setores, avisos e explicações.
+
+  Doze frases de `components/agenda/AgendaDosColegas.tsx` não tinham entrada em `lib/i18n/traducoes/en.json`. Agora elas têm e o bloco fica em inglês de ponta a ponta, mantidas as mesmas opções já traduzidas, como “Everyone sees everything” e “What each agent sees”. Nada muda para quem usa o sistema em português.
+
+  Contribuição de @lx3133584 (#6468, a partir da #6410).
+
+- **O Testar do agente aceita resposta que envia um material da empresa** Na prévia do agente, toda resposta que enviava um material da empresa (PDF, DOCX) reprovava com um erro de banco, embora o envio real funcionasse. Agora a prévia prepara o material como no atendimento de verdade e mostra o que sairia.
+
+  Contribuição de @tadatrolai (#6489), a partir do relato de @lgdrews na issue #6422.
+
+- **A reação a uma mensagem em grupo do WhatsApp aparece no CRM** Em grupo do WhatsApp conectado por QR, a reação de um participante (por exemplo, ❤️) a uma mensagem passa a aparecer no CRM, embaixo da mensagem, como já acontecia em conversa individual. Antes, o CRM procurava a mensagem reagida pelo identificador de quem reagiu, não achava nada e a reação se perdia.
+
+  Contribuição de @jay23606 (#6478), a partir do relato de @julioptdev na issue #6440.
+
+- **Código Pix copia e cola sai sem o nome do atendente na frente** Com **Assinar as mensagens dos atendentes** ligada, toda mensagem de texto sai com o nome de quem enviou na primeira linha. Quando a mensagem era um código Pix copia e cola, o cliente copiava o nome junto e o código não colava no aplicativo do banco.
+
+  Agora, quando a mensagem é só um código Pix válido, ela sai sem a assinatura: no envio e na edição, para atendente e para IA, em qualquer canal. O sistema reconhece o código pela conferência do próprio padrão do Pix (o começo, o fim e o dígito verificador), então texto comum continua assinado, e também o código que vai junto de outra frase na mesma mensagem.
+
+  Para o código chegar limpo, mande-o sozinho numa mensagem. Quem não usa a assinatura não vê diferença. Nenhuma ação necessária na VPS.
+
+  Pedido da comunidade (#6441).
+
+- **Conta sem empresa vê o aviso e o link "Configurar minha organização" também em Configurações** Quem entrava em `/app` sem organização (a confirmação de e-mail não passou por `/auth/confirm`, quase sempre por causa do template de e-mail padrão do Supabase) via Configurações, CRM, Agente de IA e Análise só com o título, sem explicação. Essas telas agora mostram o mesmo aviso da Caixa de entrada, com o link "Configurar minha organização" para `/get-started`. O guia de instalação na VPS (`docs/deploy-selfhost/README.md`, seção de e-mails de auth) ganhou uma linha com esse caminho.
+
+  Nenhuma ação necessária na VPS.
+
+- **A trava da mensagem agendada conta do momento em que a rodada a pega e se renova durante o envio** A trava de cada mensagem agendada passa a contar do momento em que a rodada a pega, e se renova enquanto o envio está em andamento. Antes, num lote com envios lentos, a rodada seguinte podia pegar a mesma mensagem ainda a caminho e mandar de novo.
+
+  Contribuição de @tadatrolai (#6505), a partir do relato de @angelusbr na issue #6450.
+
+- **Anotações do cliente avisam quando a ficha não carrega** No Inbox e no negócio do funil, se a ficha não carregar, use “Tentar novamente” para consultar as anotações do cliente. Antes, a tela dava a impressão de que a ficha estava vazia e permitia substituir uma anotação da equipe sem vê-la.
+
+  Contribuição de @samirhvbr (#6455).
+
+- **O contato compartilhado pelo celular aparece na conversa** Ao enviar um único cartão de contato pelo celular conectado ao WhatsApp por QR, você passa a ver o cartão no histórico da conversa mesmo quando o WhatsApp entrega os dados sem texto na mensagem.
+
+  Contribuição de @samirhvbr (#6453, a partir da #6231).
+
+- **O catálogo preserva os produtos quando o CSV termina com aspas abertas** Se o CSV do estoque termina sem fechar as aspas de um campo, a sincronização avisa que o arquivo está incompleto e mantém o catálogo como estava. Antes, uma descrição podia incluir as linhas seguintes e os produtos dessas linhas saíam do catálogo. A próxima sincronização com o arquivo corrigido volta a atualizar os produtos.
+
+  Contribuição de @samirhvbr (#6454).
+
+- **Editar e apagar a própria mensagem em grupo do WhatsApp, e a assinatura continua na mensagem editada** Em conversa de grupo do WhatsApp conectado por QR, **Editar mensagem** e **Apagar mensagem** agora funcionam na mensagem que o próprio atendente enviou pelo CRM, como já funcionavam em conversa individual, com o mesmo prazo de 15 minutos para editar. Antes, a tela oferecia as duas opções no grupo, e ao salvar aparecia "Conversa não encontrada.". Nada mudava no WhatsApp.
+
+  Com a assinatura de atendentes ligada (Configurações › assinatura das mensagens), a mensagem editada mantém a linha com o nome de quem escreveu, como no envio. Antes, editar trocava o texto inteiro no WhatsApp e o nome sumia, em grupo e em conversa individual. O histórico do CRM continua mostrando só o texto escrito, sem a linha do nome.
+
+  Mensagens de outros atendentes e mensagens digitadas no celular continuam sem as opções. Outros canais não mudam. Nenhuma ação necessária na VPS.
+
+  Contribuição de @guilhermeaa91-projects (#6461, a partir da #6460).
+
+- **O índice de atrito avisa quando não consegue consultar o prazo de abandono** Se a consulta ao prazo de abandono falhasse, o painel de Desempenho podia mostrar a taxa calculada com 72 horas, mesmo em empresas que escolheram outro prazo. Agora o painel avisa que a consulta falhou e permite tentar de novo. O padrão de 72 horas continua valendo para quem não definiu um prazo.
+
+  Contribuição de @samirhvbr (#6456).
+
+- **O Painel de atendimento atualiza o tempo de espera mesmo sem mensagens novas** O tempo de espera podia ficar parado enquanto as conversas continuavam iguais. Agora ele avança a cada minuto. Ao virar o dia no fuso da empresa, a coluna Atendidos hoje deixa de mostrar os atendimentos de ontem sem precisar recarregar a página.
+
+  Contribuição de @samirhvbr (#6457).
+
+- **Os relatórios de indicação e a varredura de silêncio enxergam além do teto de leitura** Os dois relatórios de indicação do painel de cobrança — o "a receber" de quem indicou e a lista de quem revende — passam a ler TODAS as organizações indicadas. Antes, a lista parava em 500 (a receber) ou 1.000 (revenda) linhas, cortada em silêncio em empresas grandes: quem veio depois do teto não entrava na conta nem na lista. A ordem de apresentação continua alfabética.
+
+  A varredura de silêncio também passa a considerar todas as conversas abertas da organização, não só as primeiras mil que a resposta do banco trazia. Com a organização inteira dentro de uma página (até 1.000 conversas), a leitura continua custando UMA chamada por varredura.
+
+  Nenhuma ação necessária na VPS.
+
+  Contribuição de @tadatrolai (#6484).
+
+## [1.153.0] — 2026-12-16
+
+### Adicionado
+
+- **Canal de SMS — conectar um número e atender por SMS na Inbox, com IA, follow-ups e automações** Para quem atende clientes fora do Brasil, principalmente nos EUA, onde o
+  cliente costuma mandar SMS e não WhatsApp. O canal vem desligado: quem
+  administra o servidor liga o módulo "Canal de SMS" em /admin/sistema, e só
+  então a aba SMS aparece em Conexões. Numa instalação com várias empresas, a
+  mesma tela permite deixar o módulo desligado só para uma delas. Nela você cola os dados da sua conta de
+  SMS (o identificador da conta, a chave e o número). O sistema confere na conta
+  que os dados valem e que o número é dela antes de gravar, e já aponta o
+  recebimento do número para o CRM. A partir daí o SMS que chega entra na Inbox,
+  no mesmo contato de quem já falou pelo WhatsApp, e a IA, os follow-ups e as
+  automações respondem por SMS. Quem responde STOP deixa de receber. Cada
+  mensagem enviada mostra na conversa se a operadora entregou ou recusou, quando
+  o endereço público do CRM está configurado. Trocar o número da conexão solta o
+  número anterior, e o SMS que ainda chegar nele não entra mais no CRM. Nesta
+  primeira versão o SMS é só texto, e campanha por SMS não existe: foto (MMS) e
+  campanha ficam fora desta versão. Nos EUA o número precisa estar registrado para
+  envio comercial (A2P 10DLC) na conta de SMS, e cada mensagem é cobrada por ela;
+  o CRM ainda não registra em quantas partes cada mensagem saiu nem quanto custou.
+  Contribuição de @edgariamaguti (#4415).
+
+- **A regra de criar tarefa pode anexar à tarefa pendente do mesmo negócio** A ação «Criar tarefa» das automações ganhou a opção «Anexar à tarefa pendente do mesmo negócio», desligada por padrão. Ligada, quando o negócio já tem uma tarefa pendente, a regra não cria outra linha: acrescenta o título e a origem da regra ao texto da pendente mais próxima de vencer, preservando o responsável e o prazo que já estavam combinados com o cliente. A busca só considera tarefa avulsa — item de checklist de plano, ocorrência de série e tarefa de demanda ficam de fora — e roda na mesma transação da gravação, com trava pelo negócio, para duas regras disparadas juntas não criarem duas tarefas. Desligada, o comportamento de sempre continua: cada regra cria a sua própria linha.
+
+- **Atualização pode esperar tempo sem uso e avisar no WhatsApp quando a janela de manutenção passa** O pedido de atualização agora pode esperar um tempo mínimo sem uso no CRM antes de começar, além da janela de manutenção que já existia. O app mede mensagens recentes, ações humanas e trabalho em andamento (envio na fila ou turno de IA) e devolve ao agente do host apenas o motivo agregado, sem conteúdo de conversas; o motivo fica no log do agente, no agendamento do pedido e na resposta ao segundo clique da tela. Para ligar essa espera, defina `SYSTEM_UPDATE_IDLE_MINUTES` no `.env` (por exemplo, `30`); sem essa chave o comportamento continua o de antes.
+
+  Quando a janela de manutenção passa sem o pedido iniciar, o agente avisa o app uma vez por ocorrência da janela. O app registra o fato na auditoria e tenta enviar o aviso pelo WhatsApp usando o mesmo transporte de avisos do CRM, com destino e conexão definidos em `SYSTEM_UPDATE_WHATSAPP_TO` e `SYSTEM_UPDATE_WHATSAPP_CHANNEL_ID`. Sem esses dois valores o fato fica registrado na auditoria e no log, sem envio pelo WhatsApp.
+
+  O que fica de fora nesta fatia: a política de atualização pela tela (Fluxo atual, Versão aprovada, Automática), a escolha do número e da conexão remetente na tela, o botão de aviso de teste, a margem antes do fim da janela e o aviso quando uma instalação já iniciada falha.
+
+  Contribuição de @webtecnica, a partir da issue #5562.
+
+- **Ferramentas externas como itens do menu do CRM, por link ou iframe** Cada empresa passa a cadastrar até cinco ferramentas externas em Configurações › Empresa › Menu lateral. O item pode abrir o endereço em nova aba ou dentro do CRM, em `/app/ferramenta/<slug>`, na mesma moldura e no mesmo sandbox dos módulos conectados (sem ponte, token ou `postMessage`). A tela avisa que alguns sites bloqueiam enquadramento e oferece abrir em nova aba.
+
+  O papel mínimo escolhe quem vê o item no menu e na busca. Ele organiza o menu e não protege o endereço: o link não é segredo, e a tela pede para não cadastrar endereço com senha ou token. A auditoria registra o nome e o domínio da ferramenta, não o endereço inteiro. Sem ferramenta configurada, a navegação continua exatamente igual. Contribuição de @webtecnica, a partir da issue #6197.
+
+- **Aceite opcional do risco antes de ligar um número por QR Code** Quem administra a instalação agora pode exigir que a pessoa marque “Li e aceito” o aviso de risco antes de ver o QR Code ou gerar o código de pareamento, tanto em Conexões quanto no onboarding. A opção fica em `/admin/sistema`, nasce desligada e tem texto editável; desligada, o fluxo de pareamento continua exatamente como antes. A API oficial da Meta não passa por esse fluxo.
+
+  Com a opção ligada, a caixa marcada e o aceite precisam existir antes de o QR e o código aparecerem, e as rotas do QR e do código também recusam o pedido sem o registro. Cada aceite é gravado em `api_audit_log` como `channel.qr_risk_accepted`, com pessoa, organização, sessão e o texto aceito mais a versão SHA-256 dele — trocar o aviso depois não reescreve o que alguém aceitou. Nenhuma ação para quem roda a VPS.
+
+  Contribuição de @webtecnica, a partir da proposta de @julioptdev na issue #6286.
+
+- **Desempenho mostra vendas e conversão por anúncio e campanha** O cartão "Contatos novos" do Desempenho agora liga a entrada de contatos ao funil de vendas. Por anúncio e por campanha, no mesmo período da tela, ele mostra contatos, propostas, vendas, valor vendido e taxa de conversão, usando o anúncio de primeiro toque gravado na ficha (`ad_id`/`ad_title`) e os campos de campanha existentes.
+
+  A linha "Sem anúncio" e a linha "Sem campanha" continuam explícitas para a soma fechar com o total, e anúncio com contatos e sem venda aparece com zero em vez de sumir. Negócio marcado como não comercial fica fora da conta, como no funil. A leitura segue paginada e read-only: se o período passar do teto de leitura, a rota recusa com o motivo em vez de devolver número cortado.
+
+  Campanha só aparece quando o contato trouxe o campo (UTM do site/landing ou resolução da hierarquia do anúncio); contato de clique-para-WhatsApp sem esse dado cai em "Sem campanha", como já acontece na ficha. O cartão atribui pelo primeiro toque do contato, e a tela do Google Ads conta pela origem de cada negócio: os dois números podem diferir, e a legenda do cartão diz isso.
+
+  Contribuição de @webtecnica, a partir da issue #6316.
+
+### Corrigido
+
+- **Número que volta por outra conexão reusa a conversa do cliente, com o mesmo agente e a mesma distribuição** Quando o mesmo telefone voltava a falar por **outra conexão** de WhatsApp (a
+  empresa trocou a API oficial pelo QR, ou abriu uma conexão nova para o mesmo
+  aparelho), cada cliente ganhava uma **conversa nova** — numa instalação real,
+  três conversas com o mesmo vendedor para a mesma pessoa — numa conexão que nunca
+  tinha sido configurada: **sem agente de IA**, **sem regra de distribuição** e
+  **em pré-go-live**. A IA respondia de três formas diferentes conforme a conexão
+  por onde o cliente escrevia.
+
+  Agora a conversa **é a mesma**: quando a mensagem chega pela conexão nova, a
+  conversa que já existia na conexão antiga **muda de conexão** em vez de nascer
+  outra. O dono, o status e todo o histórico continuam os mesmos, e as mensagens
+  seguem carimbadas com a conexão por onde passaram. O identificador da thread no
+  provedor anterior é zerado, porque a conexão nova nunca viu aquela thread.
+
+  Junto com a conversa, a conexão nova recebe a **configuração** da anterior: o
+  agente de IA publicado que atendia o número, a regra de distribuição (modo,
+  destino padrão e responsáveis) e o estado de pré-go-live. E a conversa que
+  **nasce** (quando não havia nenhuma para reusar) herda as mesmas três peças.
+
+  Essa herança **continua valendo depois que o dono republica o agente na conexão antiga**: a publicação leva para a versão nova os vínculos versão↔número da
+  versão anterior quando a nova não declara os seus, e os guards de herança
+  passam a considerar só o vínculo da versão publicada vigente — vínculo de
+  versão já substituída não faz a conexão nova parecer configurada.
+
+  Especialista de **roteador ativo** sem número próprio não é ligado ao número novo: como a versão dele não atende a conexão de origem pelo número, nem a herança nem o reuso (as duas conexões declarando o mesmo telefone) criam vínculo versão↔número na conexão nova. A conexão nova fica sem agente, com o portão fechado e o seletor vazio, até o dono configurar.
+
+  A regra vale só para a **troca de conexão**: a conexão de origem precisa ter
+  saído do ar (`STOPPED`/`FAILED`/…, nunca `WORKING`) e, quando as duas declaram
+  telefone, tem de ser o mesmo número canônico. Duas conexões de números
+  **diferentes**, ambas no ar, continuam independentes, cada uma com o seu agente e
+  a sua distribuição; o cliente que já tem conversa na conexão nova continua com
+  ela, e a antiga não é tocada. Nada é fundido, nada é migrado entre sessões e
+  nenhuma conversa é apagada; conexão que já tem configuração própria não é
+  sobrescrita, e agente arquivado não é herdado (a conversa abre normal, sem
+  agente, em vez de apontar para um agente fora do ar).
+
+- **Uma aba do CRM esquecida em segundo plano solta as assinaturas de tempo real das telas** Uma aba do CRM esquecida em segundo plano solta, depois de 60 s, as assinaturas de tempo real das telas e mantém só os avisos de mensagem e de ligação; ao voltar, a tela se atualiza sozinha. Troca rápida de aba (menos de 60 s) não derruba nada, e nada muda para quem usa o sistema com a aba visível.
+
+  O que fica de fora: com esses avisos de pé, o servidor de tempo real continua consultando o banco enquanto houver aba aberta — o ganho é menos assinantes por mudança, não o fim da consulta. A troca de `postgres_changes` por broadcast, item 2 da issue #6138, segue em aberto.
+
+  Contribuição de @webtecnica, a partir da issue #6138.
+
+- **O formulário de Meta de vendas aparece todo em inglês** Com a interface em English, o formulário em Configurações › Meta de vendas saía quase todo em
+  português — «Indicador», «Quantidade de vendas ganhas», «Valor vendido», «De quem é a meta»,
+  «Empresa (todos)», «Valor no mês» e os avisos de leitura e de erro — porque doze frases da tela
+  não tinham entrada em `lib/i18n/traducoes/en.json`. Agora elas têm, e o formulário fica em
+  inglês de ponta a ponta. Nada muda para quem usa o sistema em português.
+
+  Contribuição de @soubhagya-behera, a partir da issue #6203.
+
+- **Pausar um canal pede confirmação antes de esconder as conversas** Na Central de Conexões e em Redes sociais, clicar em **Pausar** agora abre uma confirmação que diz o que muda: as conversas do canal saem da caixa de entrada, o envio de mensagens para (as que chegarem ficam guardadas, fora da tela) e a IA, os follow-ups e as automações do canal ficam desligados. O texto também avisa que nada é apagado: as mensagens, inclusive as que chegarem durante a pausa, voltam a aparecer quando o canal for retomado. Só **Sim, pausar** aplica a pausa; **Cancelar** mantém o canal ativo do jeito que estava. Retomar continua indo direto.
+
+  O diálogo é o mesmo nas duas telas, em português, espanhol e inglês. Contribuição de @webtecnica (#6217).
+
+- **Campo de palavras de passagem avisa que a palavra casa por trecho e dispara com menu de robô** O campo de palavras de passagem do agente agora avisa que as palavras casam por
+  trecho (atendente também casa atendentes, e qualquer palavra casa dentro de
+  outra) e que também disparam a passagem quando quem responde é o menu de um robô
+  do outro lado. O aviso sugere evitar palavras que aparecem em menus e saudações
+  automáticas, como desconto, atendente, responsável ou dono. A doc do agente
+  repete a mesma nota.
+
+  O casamento por substring continua como estava. A guarda de robô passou a valer
+  também para a palavra configurada na #6390, que ajustou a frase do aviso (ver o
+  item dela).
+
+  Contribuição de @webtecnica, a partir da issue #6233.
+
+- **No celular, o editor de roteiros do Cold Call fica acima da barra de baixo** No celular, a barra de navegação de baixo cobria o rodapé do editor de roteiros do Cold Call, incluindo o botão Salvar. O diálogo agora desconta a reserva `--rodape-ocupado` na altura e no topo abaixo de `md`, mantendo o rodapé acima da barra e o computador igual.
+
+- **No Inbox, a Ficha do contato e as etiquetas da conversa usam pelo menos 12px** Os textos de 10px e 11px da Ficha do contato no Inbox e das etiquetas da conversa subiram para 12px, o piso do design system. No celular, as sugestões e os chips de etiqueta ganham área de toque maior.
+
+- **Execuções mostram quando a chamada caiu na reserva da assinatura e por quê** Quando a assinatura do ChatGPT recusava a chamada e a chave OpenAI de reserva da organização respondia, a linha de `llm_calls` continuava com a origem da escolha original e sem o motivo da queda — só o provedor mudava, e a aba Execuções e `GET /api/v1/ai/runs` não diziam que a chamada tinha ido para a reserva nem por quê.
+
+  Agora a linha de sucesso grava a origem própria `reserva_da_assinatura` e o motivo classificado em `llm_calls.motivo_da_queda` (`limite_de_uso`, `token_expirado`, `sem_autorizacao`, `falha_do_provedor`, `erro_de_pedido` ou `rede`). A aba Execuções mostra um selo de reserva da assinatura e a frase do motivo, e a API devolve `motivoDaQueda` e `motivoDaQuedaRotulo`. Se a sua integração lê `origem_da_escolha` em `GET /api/v1/ai/runs`, ela vai passar a ver também o valor `reserva_da_assinatura`. Sem preço, a chamada na reserva continua acendendo o aviso de chamada sem preço, porque a chave de reserva é cobrada por token.
+
+  Contribuição de @webtecnica, a partir da issue #6304.
+
+- **Conexões sociais antigas avisam que precisam de ressincronizar para receber comentários** Conexões de redes sociais criadas antes de o CRM passar a assinar o evento de
+  comentário têm a assinatura do webhook sem `comment.received`, e por isso não
+  recebem comentário nenhum até alguém clicar em "Ressincronizar webhook". A tela
+  não avisava: o cartão da conta e o editor da regra de comentário agora mostram
+  o aviso "Ressincronize o webhook para receber comentários." quando a conexão
+  está nessa situação. Conexões novas, que já gravaram a lista atual de eventos,
+  não mostram o aviso.
+
+  O aviso da regra aparece apenas no gatilho de comentário do Instagram. O CRM
+  não ressincroniza sozinho: não há cron que já toque o webhook social, e a
+  leitura do estado do webhook continua sem escrever no provedor.
+
+  Contribuição de @webtecnica, a partir da issue #6317.
+
+- **A planilha da Nova campanha e o gatilho do Instagram aparecem em inglês** Com a interface em English, o cartão que sobe a planilha em Campanhas › Nova campanha e o
+  recibo dos contatos que entraram pela lista saíam em português, porque seis frases da tela
+  não tinham entrada em `lib/i18n/traducoes/en.json`. O rótulo do gatilho de comentário no
+  Instagram na aba Automações tinha o mesmo buraco e agora também tem tradução. Nada muda para
+  quem usa o sistema em português.
+
+  Contribuição de @chaitanya-y20, a partir da issue #6368.
+
+- **O aviso de que o cache do prompt está abaixo do alvo não aparece mais em dobro** Quando dois atendimentos da mesma empresa terminavam ao mesmo tempo, a Central podia mostrar dois avisos iguais de "Cache hit de prompt abaixo do alvo". Agora fica um só por empresa, e a atualização resolve as cópias que já existam, mantendo a mais antiga aberta. A atualização faz isso sozinha; não há ação para quem opera a VPS.
+
+  Contribuição de @jay23606 (#6372, a partir da #6367).
+
+- **Recusas ao salvar a nova campanha não viram erro não tratado no console** Na Nova campanha, quando a criação é recusada (ex.: 409 "Este canal não envia campanhas."), a mensagem continua aparecendo na tela como sempre — mas a rejeição da promessa não escapa mais como `Uncaught (in promise)` no console, o que em instalação com Sentry virava ruído de erro sem nada quebrado para o operador (#6378).
+
+  Contribuição de @tadatrolai, a partir da issue #6378.
+
+- **Palavras de passagem cadastradas no agente deixam de passar a conversa quando quem responde é um robô que se identifica** As palavras de passagem que você cadastra no agente agora obedecem à mesma
+  proteção contra robô que a regra própria do agente já obedecia. Quando a
+  empresa do outro lado responde com um robô que se identifica (um menu que pede
+  para escolher uma opção, uma mensagem que se diz automática ou uma resposta no
+  primeiro minuto depois da nossa primeira mensagem), a palavra cadastrada não
+  passa mais a conversa para uma pessoa: o agente lê a mensagem e ainda pode
+  chamar alguém da equipe por conta própria. Antes, uma palavra como "desconto"
+  num menu de robô ("particular, plano de saúde ou cartão desconto?") passava a
+  conversa, mandava "já estou chamando alguém" ao robô e calava o contato.
+
+  O casamento continua por trecho, e o cliente que pede uma pessoa numa conversa
+  que ele mesmo começou continua sendo passado na hora. Um robô que não se
+  identifica ainda pode disparar a passagem, e o aviso do campo diz isso nas três
+  línguas. A pergunta veio da issue #6233.
+
+- **A tela de Módulos aparece toda em inglês** Com a interface em English, Configurações › Módulos saía em português — o título, as
+  explicações e a linha da Hotelaria — porque onze frases da tela não tinham entrada em
+  `lib/i18n/traducoes/en.json`. Agora elas têm, e a tela fica em inglês de ponta a ponta.
+  Nada muda para quem usa o sistema em português.
+
+  Contribuição de @yztutu, a partir da issue #6408.
+
+- **No cadastro com aprovação, a empresa aprovada fica atribuída a quem a indicou** Com **Cadastro com aprovação** ligado em `/admin/cadastro`, quem se cadastrava pelo
+  link de indicação (`/signup?indica=CODIGO`) perdia o código quando o administrador
+  aprovava o pedido: a empresa nascia sem a indicação, nada aparecia em
+  **Cobrança › Indicações** e a comissão de quem indicou não era registrada.
+
+  Agora a aprovação leva o código do link até a empresa nova, do mesmo jeito que o
+  cadastro aberto já fazia. Pelo mesmo motivo, o **idioma e o fuso** escolhidos no
+  cadastro também chegam à empresa aprovada; antes ela nascia sempre em português
+  do Brasil.
+
+  Pedidos aprovados antes desta versão não são corrigidos sozinhos. No modo
+  **apenas por convite** o link de indicação não abre cadastro: só entra quem tem
+  convite, e o convidado entra numa empresa que já existe, então não há empresa
+  nova para atribuir.
+
+- **O aceite do risco no QR fecha quando a configuração não pôde ser lida** Com o aceite do risco no QR ligado, a exigência agora fecha quando a configuração da instalação não pôde ser lida: as rotas do QR Code (Conexões e onboarding), a do código de pareamento e a de registrar o aceite respondem 503 com o código `unavailable`, em vez de tratar a leitura que falhou como "não exige" e deixar parear sem o aceite. A falha vai para o log do servidor. Quando a configuração é lida e a exigência está ausente ou desligada, que é o padrão, o fluxo segue exatamente como antes. Nenhuma ação para quem roda a VPS.
+
+  A partir do #6384, contribuição de @webtecnica.
+
+- **Agenda: o bloqueio de hoje segue na lista de «Dias fora da rotina» até a meia-noite** Sem uma data de início, a lista começava no dia de hoje em UTC. No Brasil, a
+  partir das 21h esse dia já é o de amanhã, e o bloqueio do próprio dia (um
+  feriado, uma folga) sumia da lista até a meia-noite. Agora «hoje» é o dia no
+  fuso da organização, o mesmo que a Agenda usa no painel do dia.
+
+  Contribuição de @empraxistecnologia (#6380).
+
+- **O caso avisa quando a resposta da equipe não chegou ao cliente** Quando a equipe concluía um caso, ou pedia uma informação ao cliente, e a conversa já estava com uma pessoa, a IA não escrevia ao cliente, mas a linha do tempo do caso mostrava só "Concluído". Quem respondeu acreditava que o cliente tinha sido avisado. O mesmo acontecia com um contato que a IA não está liberada para atender.
+
+  Agora a linha do tempo do caso diz que o retorno não foi enviado, explica o motivo e orienta a responder pela conversa. A regra que segura a IA continua a mesma. Nenhuma ação para quem opera a VPS.
+
+  Contribuição de @empraxistecnologia.
+
+- **Conversões: o filtro «Hoje» do histórico começa na meia-noite da organização** No histórico de envios de Conversões, o período «Hoje» começava na meia-noite do
+  relógio do servidor, que roda em UTC. No Brasil isso é 21h do dia anterior, e a
+  lista trazia as últimas três horas de ontem como se fossem de hoje. Agora o dia
+  começa na meia-noite do fuso da organização.
+
+  Contribuição de @empraxistecnologia (#6381).
+
+- **O acompanhamento encerrado pela janela de 24 horas diz que foi a janela** No canal oficial do WhatsApp, uma mensagem de texto livre não pode sair quando o cliente está há mais de 24 horas sem escrever. Quando isso acontecia num passo de texto (fixo ou escrito pela IA), o acompanhamento era encerrado com uma frase genérica, e quem abria o histórico não descobria a causa.
+
+  Agora o motivo diz que a janela de 24 horas estava fechada e orienta a usar um modelo aprovado naquele passo, como já acontecia no passo com mídia. Só o motivo mudou: o acompanhamento continua encerrando nas mesmas situações, e as outras causas mantêm o texto de antes. Nenhuma ação para quem opera a VPS.
+
+- **Propostas: a checagem do teto de IA usa o mês de custo da organização** A tela do assistente de propostas confere se o teto mensal de IA já foi
+  atingido antes de oferecer o botão. Ela procurava o aviso do mês a partir do dia
+  1º no relógio do servidor (UTC), enquanto o bloqueio de verdade usa o mês no
+  fuso da organização. No Brasil, nas três últimas horas do mês (21h à meia-noite)
+  a conferência não via o aviso e dizia «disponível» para um assistente que o
+  bloqueio ia recusar. Agora as duas contas partem do mesmo início de mês.
+
 ## [1.152.0] — 2026-12-16
 
 ### Adicionado
@@ -23445,7 +23818,9 @@ Primeira versão marcada do DeskcommCRM. O projeto vinha sendo desenvolvido publ
 
 - **Node 22 é obrigatório para desenvolvimento.** A suíte de invariantes instancia o cliente do Supabase, que exige o `WebSocket` global — nativo apenas a partir do Node 22. Isso não afeta quem apenas hospeda: a VPS roda a imagem pronta.
 
-[Não lançado]: https://github.com/melgarafael/DeskcommCRM/compare/v1.152.0...HEAD
+[Não lançado]: https://github.com/melgarafael/DeskcommCRM/compare/v1.154.0...HEAD
+[1.154.0]: https://github.com/melgarafael/DeskcommCRM/compare/v1.153.0...v1.154.0
+[1.153.0]: https://github.com/melgarafael/DeskcommCRM/compare/v1.152.0...v1.153.0
 [1.152.0]: https://github.com/melgarafael/DeskcommCRM/compare/v1.151.0...v1.152.0
 [1.151.0]: https://github.com/melgarafael/DeskcommCRM/compare/v1.150.0...v1.151.0
 [1.150.0]: https://github.com/melgarafael/DeskcommCRM/compare/v1.149.0...v1.150.0
