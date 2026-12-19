@@ -6,6 +6,8 @@ import type { Json } from "@/lib/database.types";
 import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
 import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
+import { roleAtLeast } from "@/lib/auth/types";
+import { custosDoCatalogo } from "@/lib/catalogo/custo-do-produto";
 import { IDIOMA_PADRAO } from "@/lib/i18n/idiomas";
 import { traduzir } from "@/lib/i18n/dicionario";
 import { requireSupportWrite } from "@/lib/impersonate/support";
@@ -66,21 +68,46 @@ export async function GET(req: NextRequest, ctx: Ctx): Promise<Response> {
   // N4 — preço ATUAL do catálogo junto do item, para o editor detectar drift.
   // Uma consulta em lote (não N): item manual (product_id nulo) nunca participa;
   // produto apagado desde então contribui com null, sem quebrar.
+  //
+  // Custo do catálogo vem junto, para a margem do editor — mas só
+  // para quem já vê custo na tela de Produtos: o campo de custo mora no
+  // formulário de gestor+ (`podeEditar` em app/app/products/page.tsx), e é lido
+  // pelo servidor: a sessão não tem SELECT na coluna (migration 9764). Token de
+  // servidor não recebe a chave: a rota de produtos exige token admin para
+  // devolver custo, e esta aceita qualquer token de leitura. Produto em outra
+  // moeda conta como custo desconhecido (D11 — nunca converte); o booleano
+  // `custo_catalogo_outra_moeda` diz só o MOTIVO, para a margem não chamar de
+  // "sem custo" o que está em outra moeda. O valor estrangeiro não viaja.
+  const podeVerCusto = authz.via === "session" && roleAtLeast(authz.papelDaSessao, "manager");
   const idsDeProduto = [...new Set((itens ?? []).map((it) => it.product_id).filter((pid): pid is string => pid !== null))];
   const precoAtualPorProduto = new Map<string, number>();
+  const custoPorProduto = new Map<string, number | null>();
+  const produtosEmOutraMoeda = new Set<string>();
   if (idsDeProduto.length > 0) {
     const { data: produtos } = await supabase
       .from("catalog_products")
-      .select("id, preco_cents")
+      .select("id, preco_cents, moeda")
       .eq("organization_id", authz.organizationId)
       .in("id", idsDeProduto);
-    for (const p of (produtos ?? []) as Array<{ id: string; preco_cents: number }>) {
+    const custos = podeVerCusto ? await custosDoCatalogo(authz.organizationId, idsDeProduto) : null;
+    if (podeVerCusto && !custos) return fail("internal_error", t("Falha ao carregar os itens."), 500, { requestId });
+    for (const p of (produtos ?? []) as Array<{ id: string; preco_cents: number; moeda: string }>) {
       precoAtualPorProduto.set(p.id, p.preco_cents);
+      if (custos) {
+        custoPorProduto.set(p.id, p.moeda === proposta.moeda ? (custos.get(p.id) ?? null) : null);
+        if (p.moeda !== proposta.moeda) produtosEmOutraMoeda.add(p.id);
+      }
     }
   }
   const itensComDrift = (itens ?? []).map((it) => ({
     ...it,
     preco_catalogo_atual_cents: it.product_id ? (precoAtualPorProduto.get(it.product_id) ?? null) : null,
+    ...(podeVerCusto
+      ? {
+          custo_catalogo_cents: it.product_id ? (custoPorProduto.get(it.product_id) ?? null) : null,
+          custo_catalogo_outra_moeda: it.product_id !== null && produtosEmOutraMoeda.has(it.product_id),
+        }
+      : {}),
   }));
 
   return ok({ ...proposta, itens: itensComDrift }, { requestId });
