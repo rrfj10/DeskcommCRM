@@ -89,7 +89,7 @@ afterEach(() => {
 /* ─────────────────────────── AUSENTE: o default é o de sempre ─────────────── */
 
 describe("urlDoSupabaseNoServidor — AUSENTE devolve a URL pública, como antes", () => {
-  it('vazio (o que o .env de toda instalação gera) devolve a pública', () => {
+  it("vazio (o que o .env de toda instalação gera) devolve a pública", () => {
     expect(urlDoSupabaseNoServidor("", PUBLICA)).toBe(PUBLICA);
   });
 
@@ -216,12 +216,16 @@ describe("urlDoSupabaseNoServidor — PRESENTE aponta o servidor para a URL nova
       }),
     );
     vi.stubGlobal("fetch", (entrada: string | URL | Request) => {
-      alvos.push(String(typeof entrada === "string" ? entrada : (entrada as Request).url ?? entrada));
+      alvos.push(
+        String(typeof entrada === "string" ? entrada : ((entrada as Request).url ?? entrada)),
+      );
       return Promise.resolve(new Response("[]", { status: 200 }));
     });
 
     const { GET } = await import("@/app/api/v1/health/route");
-    await GET(new (await import("next/server")).NextRequest("https://crm.exemplo.com.br/api/v1/health"));
+    await GET(
+      new (await import("next/server")).NextRequest("https://crm.exemplo.com.br/api/v1/health"),
+    );
 
     expect(alvos.some((a) => a.startsWith(`${PRIVADA}/rest/v1`))).toBe(true);
     expect(alvos.some((a) => a.startsWith(`${PUBLICA}/rest/v1`))).toBe(false);
@@ -241,7 +245,9 @@ describe("urlDoSupabaseNoServidor — PRESENTE aponta o servidor para a URL nova
       }),
     }));
     vi.doMock("@/lib/agent-engine/edge/crm/mcp-client", async () => {
-      const real = await vi.importActual<typeof McpClient>("@/lib/agent-engine/edge/crm/mcp-client");
+      const real = await vi.importActual<typeof McpClient>(
+        "@/lib/agent-engine/edge/crm/mcp-client",
+      );
       return {
         ...real,
         crmEdgeConfigFromEnv: (e: { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }) => {
@@ -275,7 +281,9 @@ describe("urlDoSupabaseNoServidor — PRESENTE aponta o servidor para a URL nova
     expect(env.SUPABASE_SERVER_URL).toBe(PRIVADA);
     // E o MESMO resolvedor dos dois runtimes devolve a mesma coisa: o worker
     // fala com o Kong pelo mesmo endereço que o app.
-    expect(urlDoSupabaseNoServidor(env.SUPABASE_SERVER_URL, env.NEXT_PUBLIC_SUPABASE_URL)).toBe(PRIVADA);
+    expect(urlDoSupabaseNoServidor(env.SUPABASE_SERVER_URL, env.NEXT_PUBLIC_SUPABASE_URL)).toBe(
+      PRIVADA,
+    );
   });
 
   it("ausente no worker: o contrato dele não exige a variável", async () => {
@@ -290,7 +298,9 @@ describe("urlDoSupabaseNoServidor — PRESENTE aponta o servidor para a URL nova
     });
 
     expect(env.SUPABASE_SERVER_URL).toBeUndefined();
-    expect(urlDoSupabaseNoServidor(env.SUPABASE_SERVER_URL, env.NEXT_PUBLIC_SUPABASE_URL)).toBe(PUBLICA);
+    expect(urlDoSupabaseNoServidor(env.SUPABASE_SERVER_URL, env.NEXT_PUBLIC_SUPABASE_URL)).toBe(
+      PUBLICA,
+    );
   });
 });
 
@@ -411,4 +421,31 @@ describe("a variável é lida nos três pontos de servidor, e nowhere menos", ()
       expect(readFileSync(arquivo, "utf8"), arquivo).toContain("urlDoSupabaseNoServidor");
     }
   });
+});
+
+// O prazo de uma passada pertence ao seu client, não à instalação inteira.
+it("admin escopado cancela a requisição e preserva o singleton comum", async () => {
+  vi.doMock("@/lib/env", () => mockDoEnv({ SUPABASE_SERVER_URL: PRIVADA }));
+  const sinais: boolean[] = [];
+  vi.stubGlobal("fetch", (_entrada: RequestInfo | URL, init?: RequestInit) => {
+    sinais.push(init?.signal?.aborted === true);
+    if (init?.signal?.aborted)
+      return Promise.reject(new DOMException("prazo de teste", "AbortError"));
+    return Promise.resolve(
+      new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+  });
+  const { createAdminClient } = await import("@/lib/supabase/admin");
+  const comum = createAdminClient();
+  const controller = new AbortController();
+  const onRequest = vi.fn();
+  const escopado = createAdminClient({ signal: controller.signal, onRequest });
+  controller.abort();
+  const abortado = await escopado.from("event_log").select("id");
+  expect(abortado.error).toBeTruthy();
+  expect(onRequest).toHaveBeenCalled();
+  expect(sinais[0]).toBe(true);
+  expect(createAdminClient()).toBe(comum);
+  expect((await comum.from("event_log").select("id")).error).toBeNull();
+  expect(sinais.at(-1)).toBe(false);
 });

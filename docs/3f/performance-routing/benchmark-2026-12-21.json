@@ -1,0 +1,124 @@
+[
+  {
+    "nome": "base",
+    "processed": 1500,
+    "original_distinct_claimed": 500,
+    "old7d_evaluations": 1476,
+    "old7d_rechecks": 984,
+    "retomadas": 1500,
+    "requeues": 1500,
+    "closed": 0,
+    "event_p50_ms": 6.86,
+    "event_p95_ms": 25.58,
+    "event_p99_ms": 75.53,
+    "sql_adapter_calls": 16530,
+    "calls": {
+      "select:event_log": 30,
+      "update:event_log": 3000,
+      "select:conversations": 1500,
+      "select:organizations": 1500,
+      "select:contacts": 1500,
+      "select:agent_cases": 1500,
+      "select:channel_routing_policies": 1500,
+      "select:ai_agent_versions": 3000,
+      "select:ai_agents": 3000
+    },
+    "p50_ms": 956.39,
+    "p95_ms": 4653.14,
+    "p99_ms": 4653.14,
+    "cpu_us": {
+      "user": 2196182,
+      "system": 710082
+    },
+    "rss_delta_bytes": 4130856,
+    "final": [
+      {
+        "status": "pending",
+        "motivo": "ia_qualificando",
+        "total": 58
+      },
+      {
+        "status": "pending",
+        "motivo": "ia_retomada",
+        "total": 624
+      },
+      {
+        "status": "pending",
+        "motivo": null,
+        "total": 335
+      }
+    ],
+    "latencia_novos_minutos_logicos": [
+      {
+        "tipo": "nova",
+        "atribuidoEm": null
+      },
+      {
+        "tipo": "handoff",
+        "atribuidoEm": null
+      }
+    ]
+  },
+  {
+    "nome": "otimizado",
+    "processed": 1019,
+    "original_distinct_claimed": 1017,
+    "old7d_evaluations": 492,
+    "old7d_rechecks": 0,
+    "retomadas": 624,
+    "requeues": 1015,
+    "closed": 2,
+    "event_p50_ms": 2.3,
+    "event_p95_ms": 5.23,
+    "event_p99_ms": 12.32,
+    "sql_adapter_calls": 3125,
+    "calls": {
+      "select:event_log": 52,
+      "update:event_log": 2038,
+      "rpc:fn_routing_contexto_do_evento": 1019,
+      "select:channel_sessions": 2,
+      "select:channel_routing_policies": 2,
+      "select:user_organizations": 2,
+      "select:attendant_availability": 2,
+      "select:conversations": 2,
+      "select:conversation_assignment_events": 2,
+      "rpc:fn_channel_routing_claim": 2,
+      "update:crm_leads": 2
+    },
+    "p50_ms": 319.87,
+    "p95_ms": 660.32,
+    "p99_ms": 660.32,
+    "cpu_us": {
+      "user": 766360,
+      "system": 195688
+    },
+    "rss_delta_bytes": 3096720,
+    "final": [
+      {
+        "status": "done",
+        "motivo": null,
+        "total": 2
+      },
+      {
+        "status": "pending",
+        "motivo": "ia_qualificando",
+        "total": 391
+      },
+      {
+        "status": "pending",
+        "motivo": "ia_retomada",
+        "total": 624
+      }
+    ],
+    "latencia_novos_minutos_logicos": [
+      {
+        "tipo": "nova",
+        "atribuidoEm": 1
+      },
+      {
+        "tipo": "handoff",
+        "atribuidoEm": 1
+      }
+    ]
+  }
+]
