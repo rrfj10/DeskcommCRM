@@ -42,6 +42,7 @@ void PASSOS_DEPOIS_DO_PORTAO;
 
 async function handle(req: NextRequest): Promise<Response> {
   const requestId = randomUUID();
+  const inicio = performance.now();
 
   if (!autorizaCron(req)) {
     return fail("forbidden", "Cron secret missing or invalid.", 403, { requestId });
@@ -95,7 +96,12 @@ async function handle(req: NextRequest): Promise<Response> {
 
   let summary;
   try {
-    summary = await runRoutingWorker();
+    summary = await runRoutingWorker({
+      timeBudgetMs: Math.min(
+        Number(process.env.ROUTING_TIME_BUDGET_MS ?? 18000),
+        Math.max(1, 20000 - (performance.now() - inicio)),
+      ),
+    });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     logger.error("[routing-worker.cron] runRoutingWorker threw", { error: detail, requestId });
@@ -123,13 +129,19 @@ async function handle(req: NextRequest): Promise<Response> {
         batch_size: summary.batch_size,
         outcomes: summary.outcomes,
         errors: summary.errors.length,
+        metrics: summary.metrics,
       },
       requestId,
     });
   }
 
   return ok(
-    { batch_size: summary.batch_size, outcomes: summary.outcomes, errors: summary.errors },
+    {
+      batch_size: summary.batch_size,
+      outcomes: summary.outcomes,
+      errors: summary.errors,
+      metrics: summary.metrics,
+    },
     { requestId },
   );
 }

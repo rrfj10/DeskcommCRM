@@ -335,6 +335,7 @@ a migration `20260716120000_0030_config_rls_role_policies.sql` aplica
   consome com claim + dedup (at-least-once seguro: conversa que já tem dono nunca
   é reatribuída pelo replay).
 - Sem elegível ⇒ fila (visível, com posição) + re-agenda com backoff.
+- Na branch customizada 3F, a passada do worker tem exclusão por sessão PostgreSQL e orçamento de tempo. Com fila saturada, reserva vagas por chegada, por toque recente e por elegibilidade. O perfil de retomada progressiva é opcional, depende da fotografia do evento e do despertar por fatos de roteamento. Roteiro e limites em [performance da distribuição 3F](../3f/performance-routing/04-arquitetura-proposta.md).
 - **Notificação e Central** (reconciliação 2026-09): a atribuição continua
   aparecendo ao novo dono pelo par **unread badge + realtime**:
   `fn_conversation_assign` zera `unread_count_for_assignee`, define

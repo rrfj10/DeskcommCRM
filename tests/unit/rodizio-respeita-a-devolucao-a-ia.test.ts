@@ -117,7 +117,9 @@ describe("a fiação no routing-worker", () => {
   });
 
   it('a pergunta "há IA no ar?" é a do motor (`lerQualificacaoDaIA`), não uma régua nova', () => {
-    expect(bloco).toContain("await lerQualificacaoDaIA(");
+    expect(bloco).toContain("await lerIA()");
+    expect(src).toContain("lerQualificacaoDaIA(admin, orgId, fatosDaIA, now)");
+    expect(src).toContain("qualificarComContexto(fatosDaIA, now");
     expect(bloco).toContain("esperaPelaRetomada(");
   });
 

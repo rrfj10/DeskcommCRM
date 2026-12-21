@@ -202,6 +202,9 @@ describe("fila de atendimento: o destino e o horário (9062)", () => {
       // A `conversations_select` da 9214 lê `sector_id`; antes da 9062 ela não lia.
       // Sem tirá-la, o Postgres recusa o drop da coluna (2BP01). O rollback abaixo a devolve.
       await query('drop policy if exists "conversations_select" on conversations');
+      // O despertar adaptativo foi criado depois da 9062 e também lê sector_id.
+      // A simulação histórica precisa removê-lo dentro da transação; o rollback restaura.
+      await query("drop trigger if exists trg_routing_acordar_por_conversa on conversations");
       await query("alter table conversations drop column if exists sector_id");
 
       await query(arquivo);

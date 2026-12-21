@@ -224,3 +224,7 @@ anterior à v1.0.0; regenere (`/graphify .`) antes de confiar em detalhe fino.
 - [Contratos e limites documentados](research/2026-11-06-amigo-api.md)
 - [Evidências e limites da validação local](research/2026-11-07-amigo-api-validation.md)
 - [Mapa de integração](architecture/amigo-api.architecture.json)
+
+## Correções da instalação 3F
+
+- [Performance da distribuição — diagnóstico, causa raiz, benchmark e operação](3f/performance-routing/01-diagnostico.md)
