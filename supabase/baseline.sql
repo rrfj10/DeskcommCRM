@@ -101720,7 +101720,7 @@ do $f$ begin perform public.fn_normalizar_posse_do_public(); end $f$;
 
 notify pgrst, 'reload schema';
 
--- 9787: contexto e despertar da fila de roteamento
+-- 9788: contexto e despertar da fila de roteamento
 -- manifest: A fotografia do roteamento lê fatos do mesmo evento em uma consulta; mudanças relevantes acordam pedidos existentes sem criar redistribuição por liberação.
 -- A RPC não atribui nem escreve; é exclusiva do service_role e filtra cada relação pelo tenant.
 create or replace function public.fn_routing_contexto_do_evento(p_org uuid, p_conversation uuid)

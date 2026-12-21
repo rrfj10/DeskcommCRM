@@ -27,3 +27,5 @@ O diff entre a imagem e a base tem 229 linhas alteradas em `lib/routing/worker.t
 - `ai_wait_minutes` é o prazo máximo de qualificação por número. Diminuí-lo ou usar o mesmo prazo para retomada alteraria a regra de negócio.
 - Não há razão demonstrada para desligar Realtime, Gateway, replay, follow-up, campanhas, IA ou Supabase. A pressão da infraestrutura é a consequência a reavaliar após a homologação.
 - A origem das conversas sem mensagens permanece hipótese: o trigger em `conversations` nasce antes da primeira mensagem e há outras portas de criação/reabertura. `created_at` e a marca da devolução são referências válidas; nenhuma conversa é classificada como abandonada.
+
+O POST de presença (`app/api/v1/attendants/presence/route.ts`) escreve apenas `last_heartbeat_at` depois da primeira inserção. O trigger de disponibilidade escuta `is_available`, capacidade, jornada e opção de disponibilidade; o heartbeat periódico, por si, não é prova de uma rajada de wake. A abertura de jornada e mudança real de disponibilidade continuam portas legítimas.
