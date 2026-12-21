@@ -108,8 +108,11 @@ async function tornarAntiga() {
     [org, conv],
   );
   await suspender();
+  // Um segundo no passado: now() do Postgres tem microssegundos, e o worker
+  // compara com o Date do Node, que corta em milissegundos. No mesmo
+  // milissegundo o pedido ainda pareceria futuro e a rodada não o pegaria.
   await q(
-    "update event_log set next_attempt_at=now() where organization_id=$1 and entity_id=$2 and event_type='conversation.routing_requested' and status='pending'",
+    "update event_log set next_attempt_at=now()-interval '1 second' where organization_id=$1 and entity_id=$2 and event_type='conversation.routing_requested' and status='pending'",
     [org, conv],
   );
 }
@@ -282,7 +285,7 @@ describe("roteamento com espera adaptativa no banco real", () => {
     expect(resumo.errors).toContain("routing_claim_failed");
     expect((await pedido()).status).toBe("pending");
     await q(
-      "update event_log set next_attempt_at=now() where organization_id=$1 and entity_id=$2 and status='pending' and event_type='conversation.routing_requested'",
+      "update event_log set next_attempt_at=now()-interval '1 second' where organization_id=$1 and entity_id=$2 and status='pending' and event_type='conversation.routing_requested'",
       [outroOrg, outraConversa],
     );
     const lento = routingPgSupabase(pool, async (op) => {
