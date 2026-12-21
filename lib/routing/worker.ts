@@ -86,6 +86,7 @@ export interface RoutingSummary {
     waiting_ia_retomada: number;
     waiting_ia_qualificando: number;
     skipped_concurrent_execution: number;
+    lock_unavailable: boolean;
     time_budget_exhausted: boolean;
     recovered: number;
     context_reads: number;
@@ -172,6 +173,7 @@ export async function runRoutingWorker(opts: RoutingWorkerOptions = {}): Promise
       waiting_ia_retomada: 0,
       waiting_ia_qualificando: 0,
       skipped_concurrent_execution: 0,
+      lock_unavailable: false,
       time_budget_exhausted: false,
       recovered: 0,
       context_reads: 0,
@@ -186,9 +188,11 @@ export async function runRoutingWorker(opts: RoutingWorkerOptions = {}): Promise
     if (trava.estado === "ocupada") {
       summary.metrics.skipped_concurrent_execution = 1;
       logger.info("[routing-worker] outra passada em execução");
-    } else if (trava.estado === "indisponivel") {
-      summary.errors.push("routing_lock_unavailable");
     } else {
+      // A trava só evita trabalho repetido; quem impede atribuição dupla é o
+      // claim por evento e a RPC de atribuição. Sem conexão direta ao banco a
+      // distribuição segue por eles, em vez de parar para todas as empresas.
+      summary.metrics.lock_unavailable = trava.estado === "indisponivel";
       const budget = numeroLimitado(
         opts.timeBudgetMs ?? process.env.ROUTING_TIME_BUDGET_MS,
         18_000,

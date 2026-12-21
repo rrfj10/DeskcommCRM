@@ -14,7 +14,8 @@ export async function pegarTravaDoRoteamento(
 ): Promise<TravaDaPassada> {
   const semTrava = (estado: TravaDaPassada["estado"]): TravaDaPassada => ({
     estado,
-    viva: () => estado === "sem_conexao",
+    // Sem trava não há sessão a perder: a rodada segue pelo claim por evento.
+    viva: () => estado !== "ocupada",
     liberar: async () => {},
   });
   // Instalações sem conexão direta conservam o CAS por evento.

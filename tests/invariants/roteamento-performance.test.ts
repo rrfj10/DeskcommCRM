@@ -156,6 +156,21 @@ describe("roteamento com espera adaptativa no banco real", () => {
     expect(terceira.estado).toBe("adquirida");
     await terceira.liberar();
   });
+  it("trava fora do ar não para a distribuição: segue pelo claim por evento", async () => {
+    await tornarAntiga();
+    const adapter = routingPgSupabase(pool);
+    vi.mocked(createAdminClient).mockReturnValue(adapter.client);
+    const semBanco = "postgresql://postgres:postgres@127.0.0.1:1/postgres";
+    const resumo = await runRoutingWorker({
+      fastContext: true,
+      adaptiveRetry: true,
+      lock: () => pegarTravaDoRoteamento(semBanco),
+    });
+    expect(resumo.metrics.lock_unavailable).toBe(true);
+    expect(resumo.batch_size).toBeGreaterThan(0);
+    expect(resumo.errors).toEqual([]);
+    expect((await pedido()).status).toBe("pending");
+  });
   it("sem mensagens, usa o nascimento; reprograma seis horas e preserva estado e tentativas", async () => {
     await tornarAntiga();
     await suspender(outraConversa, outroOrg);
