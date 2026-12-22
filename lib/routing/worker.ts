@@ -29,6 +29,7 @@ import { motivoParaNaoRotear, type MotivoDoCaso } from "@/lib/routing/caso-da-co
 import { lerEsperaPelaIA, lerQualificacaoDaIA, prazoDaEspera } from "@/lib/routing/qualificacao-da-ia";
 import { esperaPelaRetomada, lerMarcaDeRetomada } from "@/lib/routing/retomada-da-ia";
 import { loadEligibleAttendants, InvalidRoutingChannel, InvalidRoutingSector } from "@/lib/routing/eligibles";
+import { lerFatosDoEvento } from "@/lib/routing/fatos-do-evento";
 import { intercalarFilas } from "@/lib/routing/fila-da-rodada";
 import { routingConfigSchema } from "@/lib/schemas/routing";
 
@@ -266,14 +267,18 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
     return "skipped_invalid_payload";
   }
 
-  const { data: conv, error: convError } = await admin
-    .from("conversations")
-    .select(
-      "id, organization_id, contact_id, channel_session_id, assigned_to_user_id, status, metadata, last_inbound_at, sector_id, bot_silenced_until, last_handoff_at, active_ai_agent_id",
-    )
-    .eq("id", conversationId)
-    .eq("organization_id", orgId)
-    .maybeSingle();
+  // Uma consulta em vez de até sete. `null` = não deu: seguem as leituras abaixo.
+  const fatos = await lerFatosDoEvento(admin, orgId, conversationId);
+  const { data: conv, error: convError } = fatos
+    ? { data: fatos.conversa, error: null }
+    : await admin
+        .from("conversations")
+        .select(
+          "id, organization_id, contact_id, channel_session_id, assigned_to_user_id, status, metadata, last_inbound_at, sector_id, bot_silenced_until, last_handoff_at, active_ai_agent_id",
+        )
+        .eq("id", conversationId)
+        .eq("organization_id", orgId)
+        .maybeSingle();
 
   if (convError) throw new Error(convError.message);
   if (!conv || !["open", "pending", "claimed", "ai_handling"].includes(conv.status)) {
@@ -288,11 +293,9 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
   // organização e é decidido no MESMO ponto do filtro, que precisa dele na mão.
   // Antes havia uma leitura só, depois do filtro — e o filtro do fornecedor era
   // incondicional porque não tinha como perguntar nada.
-  const { data: org, error: orgError } = await admin
-    .from("organizations")
-    .select("settings")
-    .eq("id", orgId)
-    .maybeSingle();
+  const { data: org, error: orgError } = fatos
+    ? { data: { settings: fatos.settings }, error: null }
+    : await admin.from("organizations").select("settings").eq("id", orgId).maybeSingle();
   if (orgError) throw new Error(orgError.message);
   if (!org) throw new Error("routing_organization_missing");
   const settings = (org?.settings ?? {}) as { routing?: unknown };
@@ -308,12 +311,14 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
   // duas réguas: pessoal primeiro porque a dele é a mais forte (tira a conversa
   // da operação inteira); fornecedor depois, e só ele sai da DISTRIBUIÇÃO — a
   // conversa continua no Inbox, sem dono, como hoje.
-  const { data: contato } = await admin
-    .from("contacts")
-    .select("is_personal, contact_type")
-    .eq("id", conv.contact_id)
-    .eq("organization_id", orgId)
-    .maybeSingle();
+  const { data: contato } = fatos
+    ? { data: fatos.contato }
+    : await admin
+        .from("contacts")
+        .select("is_personal, contact_type")
+        .eq("id", conv.contact_id)
+        .eq("organization_id", orgId)
+        .maybeSingle();
   const contatoDaConversa = contato as
     | { is_personal?: boolean; contact_type?: string | null }
     | null;
@@ -341,16 +346,21 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
   // gastar query em quem já saiu) —, e antes de qualquer leitura de CANDIDATOS:
   // o caso barra a conversa ANTES de o rodízio montar a lista. A configuração já
   // foi lida acima, porque o filtro do fornecedor depende dela.
-  const motivoDoCaso = await motivoDoCasoParaRoteamento(admin, orgId, {
-    id: conversationId,
-    last_inbound_at: (conv as { last_inbound_at?: string | null }).last_inbound_at ?? null,
-  });
+  const ultimaDoCliente = (conv as { last_inbound_at?: string | null }).last_inbound_at ?? null;
+  const motivoDoCaso = fatos
+    ? motivoDoCasoLido(fatos.caso, ultimaDoCliente)
+    : await motivoDoCasoParaRoteamento(admin, orgId, {
+        id: conversationId,
+        last_inbound_at: ultimaDoCliente,
+      });
 
   // Regra POR NÚMERO (#2331): o canal pode ter modo próprio e um atendente de
   // destino padrão. Número sem regra (policy ausente ou colunas nulas) cai no
   // comportamento da organização — resolverRoteamentoPorNumero é pura e o
   // resultado é o mesmo que o worker já usava quando não havia coluna.
-  const regraDoNumero = await carregarRegraDoNumero(admin, orgId, conv.channel_session_id);
+  const regraDoNumero = fatos
+    ? fatos.regra
+    : await carregarRegraDoNumero(admin, orgId, conv.channel_session_id);
   const efetivo = resolverRoteamentoPorNumero(config, regraDoNumero);
 
   const alreadyAssigned = Boolean(conv.assigned_to_user_id);
@@ -405,7 +415,7 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
         (conv as { bot_silenced_until?: string | null }).bot_silenced_until ?? null,
       last_handoff_at: (conv as { last_handoff_at?: string | null }).last_handoff_at ?? null,
       assigned_to_user_id: conv.assigned_to_user_id ?? null,
-    }, now);
+    }, now, fatos ?? undefined);
     const marca = lerEsperaPelaIA(event.metadata);
     if (qualificando) {
       const prazo = prazoDaEspera(marca, now, minutosDeEspera);
@@ -450,7 +460,7 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
         (conv as { bot_silenced_until?: string | null }).bot_silenced_until ?? null,
       last_handoff_at: (conv as { last_handoff_at?: string | null }).last_handoff_at ?? null,
       assigned_to_user_id: conv.assigned_to_user_id ?? null,
-    }, now);
+    }, now, fatos ?? undefined);
     const ate = esperaPelaRetomada({
       metadata: (conv as { metadata?: unknown }).metadata,
       lastHandoffAt: (conv as { last_handoff_at?: string | null }).last_handoff_at ?? null,
@@ -980,11 +990,13 @@ export async function motivoDoCasoParaRoteamento(
     });
     return null;
   }
-  const caso = data as {
-    status: string;
-    closed_at: string | null;
-    updated_at: string | null;
-  } | null;
+  return motivoDoCasoLido(data as CasoLido, conversa.last_inbound_at ?? null);
+}
+
+type CasoLido = { status: string; closed_at: string | null; updated_at: string | null } | null;
+
+/** A mesma régua para o caso lido sozinho e para o que vem nos fatos do evento. */
+function motivoDoCasoLido(caso: CasoLido, ultimaDoCliente: string | null): MotivoDoCaso | null {
   return motivoParaNaoRotear(
     caso
       ? {
@@ -993,7 +1005,7 @@ export async function motivoDoCasoParaRoteamento(
           atualizadoEm: caso.updated_at ?? null,
         }
       : null,
-    conversa.last_inbound_at ?? null,
+    ultimaDoCliente,
   );
 }
 

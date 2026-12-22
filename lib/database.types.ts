@@ -17045,6 +17045,7 @@ export type Database = {
         };
         Returns: Json;
       };
+      fn_fatos_do_roteamento: { Args: { p_conversation: string; p_org: string }; Returns: Json };
       fn_finalizar_comanda: {
         Args: {
           p_loyalty_points?: number;

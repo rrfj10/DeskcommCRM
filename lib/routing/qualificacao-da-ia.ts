@@ -151,8 +151,11 @@ export async function lerQualificacaoDaIA(
   organizationId: string,
   conversa: ConversaParaQualificar,
   agora: Date,
+  /** Agentes e versões já lidos junto com a conversa: não volta ao banco. */
+  lidos?: { agentes: readonly CandidatoDeAgente[]; versoes: readonly string[] },
 ): Promise<boolean> {
   try {
+    if (lidos) return decidir(conversa, agora, lidos.agentes, lidos.versoes);
     let versoesPublicadasNaSessao: string[] = [];
     if (conversa.channel_session_id) {
       const { data: versoes, error: versoesErr } = await supabase
@@ -172,20 +175,12 @@ export async function lerQualificacaoDaIA(
       .is("archived_at", null);
     if (agentesErr) throw new Error(agentesErr.message);
 
-    const { agente } = resolverAgenteDaConversa(
+    return decidir(
+      conversa,
+      agora,
       (candidatos ?? []) as CandidatoDeAgente[],
-      {
-        active_ai_agent_id: conversa.active_ai_agent_id,
-        versoesPublicadasNaSessao,
-      },
+      versoesPublicadasNaSessao,
     );
-
-    return qualificacaoEmCurso({
-      iaAtendeOCanal: agente !== null,
-      passouParaHumano: conversa.last_handoff_at !== null,
-      agenteCalado: silenciadoAgora(conversa.bot_silenced_until, agora),
-      comHumano: conversa.assigned_to_user_id !== null,
-    });
   } catch (err) {
     // Falha ABERTA, com rastro: não saber se há agente não pode parar a fila de
     // quem não tem IA. O detalhe vai para o log porque `false` silencioso é
@@ -197,4 +192,22 @@ export async function lerQualificacaoDaIA(
     });
     return false;
   }
+}
+
+function decidir(
+  conversa: ConversaParaQualificar,
+  agora: Date,
+  agentes: readonly CandidatoDeAgente[],
+  versoesPublicadasNaSessao: readonly string[],
+): boolean {
+  const { agente } = resolverAgenteDaConversa(agentes, {
+    active_ai_agent_id: conversa.active_ai_agent_id,
+    versoesPublicadasNaSessao,
+  });
+  return qualificacaoEmCurso({
+    iaAtendeOCanal: agente !== null,
+    passouParaHumano: conversa.last_handoff_at !== null,
+    agenteCalado: silenciadoAgora(conversa.bot_silenced_until, agora),
+    comHumano: conversa.assigned_to_user_id !== null,
+  });
 }
