@@ -26,6 +26,13 @@ swarm_com_retry() {
   done
 }
 
+# Rodadas de 5 s que a retomada e a troca de imagem esperam por um serviço.
+# Precisa cobrir a maior carência (start_period) da stack mais uma rodada do
+# healthcheck: o worker leva ~2 min só para compilar e tem 300 s de carência.
+# Com o padrão de 60 rodadas (300 s), o setup desistia de um worker que ainda
+# estava dentro da carência e saía sem instalar o observador.
+ESPERA_DE_SUBIDA=90
+
 aguardar_replicas() {
   local servico="$1" desejadas="$2" i estado replicas linhas
   for i in $(seq 1 "${3:-60}"); do
@@ -50,7 +57,7 @@ retomar() {
   local par s replicas pendentes="" falhou=0
   for par in $PAUSADOS; do
     s="${par%:*}"; replicas="${par##*:}"
-    if swarm_com_retry scale --detach "$s=$replicas" >/dev/null && aguardar_replicas "$s" "$replicas"; then
+    if swarm_com_retry scale --detach "$s=$replicas" >/dev/null && aguardar_replicas "$s" "$replicas" "$ESPERA_DE_SUBIDA"; then
       :
     else
       echo "ERRO: não foi possível restaurar $s para $replicas réplicas; confira o serviço no Portainer" >&2
@@ -344,6 +351,13 @@ SQL
 
 # O setup antigo instala o observador ao receber a imagem nova. Assim quem já
 # colou a stack não precisa editar chaves ou acrescentar serviço manualmente.
+#
+# O serviço criado aqui leva o rótulo de stack do Docker. Sem ele, o próximo
+# "Update the stack" de uma stack que já declara o `runtime` tenta CRIAR o
+# serviço e falha com "name conflicts with an existing object" (15/12 e
+# 22/12/2026, em produção): o `docker stack deploy` só atualiza o que encontra
+# pelo rótulo `com.docker.stack.namespace`. Com o rótulo, ele adota este
+# serviço e o substitui pela definição da stack.
 instalar_observador() {
   local servico="${STACK}_runtime" imagem="ghcr.io/${IMAGE_OWNER}/deskcomm-setup:${DESKCOMM_VERSION}"
   if docker service inspect "$servico" >/dev/null 2>&1; then
@@ -351,6 +365,8 @@ instalar_observador() {
   else
     swarm_com_retry create --detach --name "$servico" \
       --label "br.portainer.runtime.stack=$STACK" \
+      --label "com.docker.stack.namespace=$STACK" \
+      --container-label "com.docker.stack.namespace=$STACK" \
       --constraint 'node.role==manager' --network "${STACK}_interno" \
       --mount 'type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock,readonly' \
       --mount "type=volume,src=${STACK}_setup-estado,dst=/estado" \
@@ -364,6 +380,27 @@ instalar_observador() {
   aguardar_replicas "$servico" 1 180
 }
 
+# A carência do worker vem da stack colada no Portainer, e quem colou antes de
+# 22/12/2026 tem 30 s: o worker leva ~2 min compilando e, no Swarm, morre em
+# laço antes de ficar pronto (e a retomada abaixo desiste dele). O setup sobe a
+# carência sozinho, para a correção chegar sem ninguém editar a stack. Só mexe
+# quando está abaixo do mínimo: a stack que já pede mais não é tocada, e o
+# próximo Update de uma stack antiga volta a ser corrigido no deploy seguinte.
+CARENCIA_MINIMA_DO_WORKER=300
+
+garantir_carencia_do_worker() {
+  local s="${STACK}_worker" atual
+  atual="$(docker service inspect \
+    --format '{{with .Spec.TaskTemplate.ContainerSpec.Healthcheck}}{{printf "%d" .StartPeriod}}{{end}}' \
+    "$s" 2>/dev/null)" || return 0
+  case "$atual" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$atual" -lt $((CARENCIA_MINIMA_DO_WORKER * 1000000000)) ] || return 0
+  echo "Worker com carência curta na stack; subindo para ${CARENCIA_MINIMA_DO_WORKER}s"
+  swarm_com_retry update --detach --health-start-period "${CARENCIA_MINIMA_DO_WORKER}s" "$s" >/dev/null \
+    || echo "AVISO: não deu para ajustar a carência de $s; troque o start_period do worker para ${CARENCIA_MINIMA_DO_WORKER}s no editor da stack."
+  return 0
+}
+
 atualizar_servicos() {
   local par s replicas
   echo "Atualizando os serviços para $DESKCOMM_VERSION"
@@ -372,7 +409,7 @@ atualizar_servicos() {
     docker service inspect "$s" >/dev/null 2>&1 || die "serviço obrigatório ausente: $s"
     swarm_com_retry update --detach --image "ghcr.io/${IMAGE_OWNER}/${par##*:}:${DESKCOMM_VERSION}" "$s" >/dev/null || die "a atualização de $s falhou"
     replicas="$(docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}}' "$s")"
-    aguardar_replicas "$s" "$replicas" || die "a atualização de $s não ficou pronta"
+    aguardar_replicas "$s" "$replicas" "$ESPERA_DE_SUBIDA" || die "a atualização de $s não ficou pronta"
   done
   instalar_observador || die "não foi possível iniciar a confirmação da versão"
   echo "Pronto."
@@ -394,6 +431,8 @@ main() {
 
   trap finalizar EXIT
   trap 'exit 130' INT TERM
+
+  garantir_carencia_do_worker
 
   echo "Esperando o banco e o Storage"
   for i in $(seq 1 120); do

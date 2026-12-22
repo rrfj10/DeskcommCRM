@@ -390,12 +390,17 @@ services:
     image: ghcr.io/${IMAGE_OWNER}/deskcomm-worker:${DESKCOMM_VERSION}
     environment:
       <<: *crm-env
+    # O worker roda TypeScript pelo tsx e compila tudo a cada partida: medido em
+    # 22/12/2026 numa VPS de 4 vCPU, ~2 min até abrir a porta 8787. No Swarm, o
+    # contêiner "unhealthy" é morto (no compose comum ele só ganha a etiqueta),
+    # e com 30 s de carência o worker morria no exato momento em que ficava
+    # pronto, em laço, deixando a IA sem responder.
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8787/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 30s
+      start_period: 300s
     stop_grace_period: 40s
     networks: [interno]
     deploy:
