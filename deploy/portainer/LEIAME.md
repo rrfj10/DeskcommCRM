@@ -165,8 +165,13 @@ essas candidatas não movem a tag de produção nem chamam o webhook.
 Quem já colou a stack antiga recebe o observador pelo setup atualizado, sem
 copiar novamente chaves. Nesse caso o serviço aparece em **Services** como
 `deskcomm_runtime`, gerenciado pelo setup; a stack nova também o declara no molde.
-O serviço criado para a stack antiga usa um label próprio, para que um prune do
-editor legado não o apague. O socket do Docker fica no setup/observador, nunca no
+O serviço criado pelo setup leva o rótulo de stack do Docker
+(`com.docker.stack.namespace`). Sem ele, numa stack que já declara o `runtime`, o
+próximo **Update the stack** tentava criar o serviço de novo e falhava com
+`name conflicts with an existing object` (aconteceu em produção em 15/12 e 22/12/2026);
+com ele, o Portainer adota o serviço e o substitui pela definição do molde. O custo
+fica com a stack antiga, que não declara o `runtime`: se o prune do editor estiver
+ligado, ele remove o serviço, e o setup o recria no mesmo deploy. O socket do Docker fica no setup/observador, nunca no
 app. Como o setup, o observador tem autoridade do daemon; o mount `ro` não é uma
 restrição de operações da API do Docker. As credenciais de heartbeat são lidas
 da configuração do serviço app e não são copiadas para logs ou para o payload.

@@ -230,8 +230,62 @@ describe("setup Portainer — conflitos, convergência e retomada", () => {
     expect(r.stdout).toContain("deskcomm_runtime");
     expect(r.stdout).toContain("--runtime");
     expect(r.stdout).toContain("br.portainer.runtime.stack=deskcomm");
+    // Sem o rótulo de stack do Docker, o próximo "Update the stack" tenta
+    // criar o runtime de novo e falha com "name conflicts" (22/12/2026).
+    expect(r.stdout).toContain("com.docker.stack.namespace=deskcomm");
     expect(r.stdout).not.toContain("POSTGRES_PASSWORD");
     expect(r.stdout).not.toContain("INTERNAL_SECRET");
+  });
+
+  it("a retomada espera o serviço pela janela da carência, não pelo padrão", () => {
+    const r = executar(`
+      docker() { :; }
+      aguardar_replicas() { echo "$1 $2 \${3:-padrao}" >> "$state/esperas"; }
+      PAUSADOS=" deskcomm_worker:1 deskcomm_app:1"
+      retomar
+      cat "$state/esperas"
+    `);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe("deskcomm_worker 1 90\ndeskcomm_app 1 90\n");
+  });
+
+  it("sobe a carência do worker que a stack antiga deixou em 30 s", () => {
+    const r = executar(`
+      STACK=deskcomm
+      docker() {
+        if [ "$2" = inspect ]; then echo 30000000000; return 0; fi
+        printf '%s\\n' "$@" > "$state/update"
+      }
+      garantir_carencia_do_worker
+      cat "$state/update"
+    `);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("--health-start-period\n300s\ndeskcomm_worker");
+  });
+
+  it("não toca no worker cuja stack já pede carência suficiente", () => {
+    const r = executar(`
+      STACK=deskcomm
+      docker() {
+        if [ "$2" = inspect ]; then echo 300000000000; return 0; fi
+        echo mexeu > "$state/update"
+      }
+      garantir_carencia_do_worker
+      [ -f "$state/update" ] && echo mexeu || echo intacto
+    `);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe("intacto\n");
+  });
+
+  it("falha ao ler o worker não derruba o setup", () => {
+    const r = executar(`
+      STACK=deskcomm
+      docker() { echo 'Error: no such service' >&2; return 1; }
+      garantir_carencia_do_worker
+      echo seguiu
+    `);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe("seguiu\n");
   });
 
   it("atualiza o observador existente, sem criar outro", () => {
