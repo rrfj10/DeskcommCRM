@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { ImportsListClient } from "./_client";
 
 vi.mock("@/hooks/auth/AuthProvider", () => ({
-  useUser: () => ({ id: "usuario-teste" }),
+  useUser: () => ({ id: "user-1" }),
   useActiveOrg: () => ({ role: "agent" }),
 }));
 

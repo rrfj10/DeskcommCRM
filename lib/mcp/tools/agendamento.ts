@@ -47,6 +47,7 @@ import { ApiError } from "@/lib/api/types";
 import { SITUACOES_DO_AGENDAMENTO } from "@/lib/agenda/tipos";
 import { contatoDoNegocio } from "@/lib/operacao/modelos-de-mensagem";
 import type { McpContext, McpToolDefinition } from "@/lib/mcp/types";
+import { falhaInterna } from "@/lib/mcp/falha-interna";
 import { nomesDosAtendentesCom } from "@/lib/users/nome-do-atendente";
 
 /** Teto do horizonte pedido — espelha o da rota, e o excesso é erro de chamada. */
@@ -134,7 +135,7 @@ export const crmListEventTypes: McpToolDefinition<typeof tiposShape> = {
       return { tipos: [], motivo: r.codigo, mensagem: r.motivoParaCliente };
     }
     return {
-      ...(r.provider === "amigo" ? { provider: r.provider, provider_context: r.provider_context } : {}),
+      ...(r.provider !== "local" && r.provider ? { provider: r.provider, provider_context: r.provider_context } : {}),
       tipos: r.tipos.map((t) => ({
         // O SLUG vem primeiro, e o `id` NÃO vem: o slug existe para dar à IA um
         // handle que ela não alucina, e devolver o uuid ao lado convidaria o
@@ -815,14 +816,14 @@ async function convidadoEhDaEquipe(ctx: McpContext, email: string): Promise<bool
     .select("user_id")
     .eq("organization_id", ctx.organizationId)
     .is("revoked_at", null);
-  if (error) throw new ApiError(500, "internal_error", undefined, ctx.requestId, error.message);
+  if (error) throw new ApiError(500, "internal_error", undefined, ctx.requestId, falhaInterna(ctx, "crm_book_appointment.convidado", error));
   const alvo = email.trim().toLowerCase();
   // ponytail: uma leitura de auth por membro; equipe de self-host é pequena. Se
   // crescer, troque por uma função que cruze `auth.users` no banco.
   const emails = await Promise.all(
     ((data ?? []) as Array<{ user_id: string }>).map(async (m) => {
       const r = await ctx.supabase.auth.admin.getUserById(m.user_id);
-      if (r.error) throw new ApiError(500, "internal_error", undefined, ctx.requestId, r.error.message);
+      if (r.error) throw new ApiError(500, "internal_error", undefined, ctx.requestId, falhaInterna(ctx, "crm_book_appointment.convidado", r.error));
       return r.data.user?.email?.trim().toLowerCase();
     }),
   );

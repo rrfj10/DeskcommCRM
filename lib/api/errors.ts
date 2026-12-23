@@ -82,6 +82,7 @@ export const ApiErrorCodes = {
   // paciente/unidade/médico; o resultado lá não foi confirmado; a mudança pedida
   // não existe na API deles; a conexão não pôde ser lida.
   agenda_amigo_context_required: "agenda_amigo_context_required",
+  agenda_feegow_context_required: "agenda_feegow_context_required",
   agenda_amigo_unconfirmed: "agenda_amigo_unconfirmed",
   agenda_amigo_unsupported_change: "agenda_amigo_unsupported_change",
   agenda_provider_unavailable: "agenda_provider_unavailable",
@@ -127,6 +128,11 @@ export const ApiErrorCodes = {
   // retentar depois resolve, enquanto conflito manda trocar a chave.
   idempotency_in_progress: "idempotency_in_progress",
   state_conflict: "state_conflict",
+  // PATCH /api/v1/system/recados/preferencias: ligar uma chave que o `.env`
+  // desligou (`RECADOS_*=desligado`). Código próprio para a tela mostrar a
+  // chave travada ("Desligado por quem administra o servidor") em vez de uma
+  // falha genérica; `details.interruptor` diz qual.
+  recados_travado_pelo_servidor: "recados_travado_pelo_servidor",
   // POST /api/v1/prospecting (`start` e `resume`): a CONEXÃO escolhida já tem
   // uma campanha de prospecção em andamento (#3896). Uma campanha ativa por
   // NÚMERO, não por organização — a recusa é do número, e `details` traz
@@ -192,6 +198,7 @@ export const ApiErrorCodes = {
   copia_aberta_no_funil: "copia_aberta_no_funil",
   duplicate_external_id: "duplicate_external_id",
   event_gone: "event_gone", // resend de run cujo event_log original foi apagado (on delete set null)
+  event_content_expired: "event_content_expired", // resend/disparo de run cujo evento já teve o conteúdo esvaziado pela retenção
   // Doc 301 = B: o disparo do que ficou parado no assistido caiu fora da janela de envio
   // (ou no limite do dia); nada saiu, o aviso volta a ficar aberto.
   dispatch_postponed: "dispatch_postponed",
@@ -214,6 +221,9 @@ export const ApiErrorCodes = {
 
   // 422 — semântica
   unprocessable_entity: "unprocessable_entity",
+  // PUT /api/v1/ai/providers: a opção do menu foi escolhida sem o que a cumpre
+  // (endereço na transcrição, chave no serviço compatível do material).
+  escolha_incompleta: "escolha_incompleta",
   // 422, e é PRODUTO, não erro: o aviso do art. 12.º vale só para organizações
   // FORA do Brasil (decisão de 2026-10-16). A organização brasileira não recebe
   // "recusa parcial" — recebe a porta fechada, e a recebe ANTES de o e-mail

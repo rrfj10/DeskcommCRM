@@ -27,4 +27,6 @@ docker buildx imagetools inspect ghcr.io/rrfj10/deskcommcrm@sha256:0c80a65cc841b
 
 Na VPS, apenas leitura futura, use o roteiro de [monitoramento](09-monitoramento-pos-deploy.md) e as [consultas SQL](10-consultas-diagnostico.sql). Nenhum acesso à VPS ou alteração nela foi realizado.
 
+Na sincronização de 23/12/2026 o oficial já usava 9788–9791; a migration passou a `20261223143000_9794_routing_contexto_e_despertar.sql` (mesmo corpo, idempotente).
+
 A régua de migrations mediu o número 9787 em um PR oficial aberto (#6784). Como esta migration ainda é somente local, foi renumerada para `20261221165300_9788_routing_contexto_e_despertar.sql` com o mesmo SQL e apêndice. Revalidar contra a `upstream/main` antes de publicação porque as cabeças dos PRs mudam.

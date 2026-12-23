@@ -14,8 +14,8 @@ import type { ContactListFilters } from "@/hooks/contacts/useContactList";
 import type { Contact } from "@/lib/types/contacts";
 
 let podeEditar = true;
-let duasPaginas = false;
 let clientePelaAgenda = false;
+let duasPaginas = false;
 
 vi.mock("@/hooks/auth/AuthProvider", () => ({
   useActiveOrg: () => ({ orgId: "org-1", role: "viewer", cliente_pela_agenda: clientePelaAgenda }),
@@ -79,7 +79,14 @@ vi.mock("@/hooks/contacts/useContactList", () => ({
     return {
       isLoading: false,
       isError: false,
-      data: { pages: [{ data: contacts }, ...(duasPaginas ? [{ data: [{ ...CONTATO, id: "c-3", name: "Ana Silva" }] }] : [])] },
+      data: {
+        pages: [
+          { data: contacts },
+          ...(duasPaginas
+            ? [{ data: [{ ...CONTATO, id: "c-3", name: "Ana Silva", tags: [] as string[] }] }]
+            : []),
+        ],
+      },
       hasNextPage: false,
     };
   },
@@ -98,8 +105,8 @@ const caixas = () => screen.queryAllByRole("checkbox", { name: /^Selecionar/ });
 
 beforeEach(() => {
   podeEditar = true;
-  duasPaginas = false;
   clientePelaAgenda = false;
+  duasPaginas = false;
 });
 
 describe("caixas de seleção da lista de contatos", () => {

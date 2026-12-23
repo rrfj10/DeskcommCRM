@@ -60,6 +60,20 @@ export async function listPeopleHandler(
   }
 
   const { data, error, count } = await q;
+  if (opts.pagina && error?.code === "PGRST103") {
+    let contagem = supabase
+      .from("people")
+      .select("id", { count: "exact", head: true })
+      .eq("organization_id", ctx.organization_id);
+    if (opts.search?.trim()) {
+      const s = `%${opts.search.trim()}%`;
+      contagem = contagem.or(`full_name.ilike.${s},email.ilike.${s}`);
+    }
+    const { count: total, error: falha } = await contagem;
+    if (falha || total === null)
+      err(ctx, 500, "internal_error", falha?.message ?? "Falha ao contar registros.");
+    return { people: [], total };
+  }
   if (error) err(ctx, 500, "internal_error", error.message);
   const people = (data ?? []) as Array<
     Record<string, unknown> & { id: string; email: string | null }
@@ -376,8 +390,8 @@ export async function linkContactToPersonHandler(
 
 /**
  * Desfaz o vínculo pessoa ↔ empresa (issue #3198). A policy
- * `company_people_delete` existia desde a 0448 com piso `manager` — o mesmo
- * de criar o vínculo —, faltava a rota. Apaga só a linha da tabela de junção:
+ * `company_people_delete` existia desde a 0448 com piso `manager`, e a migration
+ * 9740 o desceu para `agent`, como já era criar o vínculo (9370). Apaga só a linha da tabela de junção:
  * a pessoa e a empresa continuam cadastradas.
  */
 export async function unlinkCompanyPersonHandler(

@@ -49,8 +49,7 @@ import {
   type RoteiroDoFunil,
   type RoteirosDoFunil,
 } from "@/lib/cold-call/roteiros";
-import { IDIOMAS } from "@/lib/i18n/idiomas";
-import { traduzir } from "@/lib/i18n/dicionario";
+import { emTodoIdioma } from "@/lib/i18n/em-todo-idioma";
 import { liberarSons, tocarAtendeu, tocarDiscando, tocarEncerrou, tocarRecusada } from "@/lib/cold-call/sons";
 import { GuiaDoColdCall, guiaJaVisto } from "./_guia";
 import {
@@ -82,7 +81,7 @@ import {
 import { cn } from "@/lib/utils";
 
 // Todas as grafias que o nome de fábrica já teve na tela, em qualquer idioma.
-const NOMES_DE_FABRICA: ReadonlySet<string> = new Set(IDIOMAS.map((i) => traduzir(NOME_DO_ROTEIRO_PRINCIPAL, i)));
+const NOMES_DE_FABRICA: ReadonlySet<string> = new Set(emTodoIdioma(NOME_DO_ROTEIRO_PRINCIPAL));
 
 interface Tentativa {
   resultado: ResultadoDaLigacao | null;
@@ -740,7 +739,21 @@ function EditorDoRoteiro({
 
   return (
     <Dialog open onOpenChange={(aberto) => !aberto && aoFechar()}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent
+        className={cn(
+          "max-w-2xl",
+          // No celular a barra de navegação de baixo (`nav[data-barra-inferior]`)
+          // é `fixed z-40` e cobre o rodapé deste diálogo, incluindo o botão
+          // Salvar. A reserva que a casca publica em `--rodape-ocupado`
+          // (`lib/ui/rodape-ocupado.tsx`) já inclui a área segura do iOS: o teto
+          // de altura desconta a faixa e o `top` recua metade dela para o
+          // diálogo continuar centralizado na área livre, o mesmo arranjo que a
+          // janela da conversa faz com `bottom`/`height`. Acima de `md` não há
+          // barra de baixo e nada muda.
+          "max-md:max-h-[calc(100dvh-2rem-var(--rodape-ocupado,0px))]",
+          "max-md:top-[calc(50%_-_var(--rodape-ocupado,0px)/2)]",
+        )}
+      >
         <DialogHeader>
           <DialogTitle>{t("Roteiros de cold call")}</DialogTitle>
         </DialogHeader>

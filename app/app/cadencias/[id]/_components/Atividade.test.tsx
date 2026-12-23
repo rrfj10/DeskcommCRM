@@ -116,3 +116,31 @@ it("ignora a página antiga que chega depois de atualizar as inscrições", asyn
   expect(screen.queryByText("Negócio atrasada")).not.toBeInTheDocument();
   expect(screen.getByText("Negócio atualizada")).toBeInTheDocument();
 });
+
+// Portado da upstream (#5719, "retain the refreshed enrollment pagination cursor"),
+// com o botão da paginação no lugar de "Carregar mais inscrições".
+it("keeps the refreshed enrollment cursor when an older page finishes late", async () => {
+  let completeOldPage!: (response: Response) => void;
+  const oldPage = new Promise<Response>((resolve) => {
+    completeOldPage = resolve;
+  });
+  const http = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(pagina([linha("primeira")], "old-cursor"))
+    .mockReturnValueOnce(oldPage)
+    .mockResolvedValueOnce(pagina([linha("nova")], "new-cursor"))
+    .mockResolvedValueOnce(pagina([linha("primeira"), linha("antiga")], null));
+  vi.stubGlobal("fetch", http);
+  render(<Atividade id="cad-1" ativa />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Próxima página" }));
+  fireEvent.click(screen.getByRole("button", { name: "Atualizar" }));
+  expect(await screen.findByText("Negócio nova")).toBeInTheDocument();
+  await act(async () => completeOldPage(pagina([linha("antiga")], null)));
+
+  expect(screen.queryByText("Negócio antiga")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Próxima página" }));
+  expect(await screen.findByText("Negócio primeira")).toBeInTheDocument();
+  expect(screen.getByText("Negócio antiga")).toBeInTheDocument();
+  expect(http.mock.calls[3]![0]).toContain("cursor=new-cursor");
+});
