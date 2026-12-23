@@ -70,6 +70,17 @@ export function TeamInvitesClient({ canManage }: Props) {
   const resend = useResendInvite();
   const revoke = useRevokeInvite();
 
+  /**
+   * #5714 — o convite pelo WhatsApp. O número conectado e o telefone do
+   * convidado são escolhidos no diálogo; a rota recusa o que não sai e devolve a
+   * frase pronta, então esta tela não repete nenhuma redação de motivo.
+   */
+  const canais = useChannelSessions({ enabled: canManage });
+  const enviarNoWhatsapp = useSendInviteWhatsapp();
+  const [whatsappDialog, setWhatsappDialog] = useState<TeamInvite | null>(null);
+  const [canalEscolhido, setCanalEscolhido] = useState("");
+  const [telefone, setTelefone] = useState("");
+
   const [pagina, setPagina] = useState(1);
   const [tamanho, setTamanho] = useState(20);
   const [ordemEmail, setOrdemEmail] = useState<"original" | "asc" | "desc">("original");
@@ -83,17 +94,6 @@ export function TeamInvitesClient({ canManage }: Props) {
   }, [data, ordemEmail]);
   const paginaAtual = Math.min(pagina, Math.max(1, Math.ceil(invites.length / tamanho)));
   const convitesVisiveis = invites.slice((paginaAtual - 1) * tamanho, paginaAtual * tamanho);
-  /**
-   * #5714 — o convite pelo WhatsApp. O número conectado e o telefone do
-   * convidado são escolhidos no diálogo; a rota recusa o que não sai e devolve a
-   * frase pronta, então esta tela não repete nenhuma redação de motivo.
-   */
-  const canais = useChannelSessions({ enabled: canManage });
-  const enviarNoWhatsapp = useSendInviteWhatsapp();
-  const [whatsappDialog, setWhatsappDialog] = useState<TeamInvite | null>(null);
-  const [canalEscolhido, setCanalEscolhido] = useState("");
-  const [telefone, setTelefone] = useState("");
-
   const [revokeDialog, setRevokeDialog] = useState<TeamInvite | null>(null);
 
   const STATUS_LABEL: Record<StatusConvite, string> = {

@@ -86,7 +86,14 @@ vi.mock("@/lib/branding/saida", () => ({
   // `estruturaDeEmail` (a casca do e-mail) lê os neutros DESTE módulo; sem eles
   // o envio estoura e o caso "com e-mail configurado" mediria o dublê, não a
   // action.
-  NEUTROS_DE_SAIDA: { texto: "#111111", suave: "#666666", fundo: "#f5f5f5", linha: "#dddddd" },
+  NEUTROS_DE_SAIDA: {
+    texto: "#111111",
+    suave: "#666666",
+    secundario: "#666666",
+    fundo: "#f5f5f5",
+    superficie: "#ffffff",
+    linha: "#dddddd",
+  },
   marcaDaSaida: async () => ({
     nome: "Marca",
     logoUrl: null,

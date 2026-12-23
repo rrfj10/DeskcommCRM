@@ -88,6 +88,9 @@ export async function GET(req: NextRequest): Promise<Response> {
         return fail("internal_error", "Falha ao listar propostas.", 500, { requestId });
       const totalP = p.count ?? 0;
       const total = totalP + (r.count ?? 0);
+      if ((page - 1) * limit >= total) {
+        return ok([], { requestId, meta: { total, page, page_size: limit, has_more: false } });
+      }
       const intervalos = intervalosDaPaginaPrioritaria(page, limit, totalP);
       const consultar = (tipo: "p" | "r", intervalo: readonly [number, number] | null) => {
         if (!intervalo) return Promise.resolve({ data: [], error: null });
@@ -119,6 +122,12 @@ export async function GET(req: NextRequest): Promise<Response> {
       .order(ordem, { ascending: direcao === "asc", nullsFirst: false })
       .order("id", { ascending: true })
       .range(inicio, inicio + limit - 1);
+    if (error?.code === "PGRST103") {
+      const { count: total, error: falha } = await base(true);
+      if (falha || total === null)
+        return fail("internal_error", "Falha ao contar propostas.", 500, { requestId });
+      return ok([], { requestId, meta: { total, page, page_size: limit, has_more: false } });
+    }
     if (error) return fail("internal_error", "Falha ao listar propostas.", 500, { requestId });
     const total = count ?? 0;
     return ok(data ?? [], {
@@ -276,15 +285,10 @@ export async function POST(req: NextRequest): Promise<Response> {
         .eq("lead_id", input.lead_id)
         .eq("status", "rascunho")
         .maybeSingle();
-      return fail(
-        "validation_failed",
-        t("Este negócio já tem um rascunho de proposta aberto."),
-        409,
-        {
-          requestId,
-          ...(vencedor ? { details: { rascunho_aberto_id: vencedor.id } } : {}),
-        },
-      );
+      return fail("validation_failed", t("Este negócio já tem um rascunho de proposta aberto."), 409, {
+        requestId,
+        ...(vencedor ? { details: { rascunho_aberto_id: vencedor.id } } : {}),
+      });
     }
     return fail("internal_error", t("Falha ao criar a proposta."), 500, { requestId });
   }
