@@ -4509,7 +4509,7 @@ GRANT ALL ON FUNCTION "public"."retrieve_top_k_chunks"("p_organization_id" "uuid
 
 
 
-GRANT ALL ON TABLE "public"."ai_agent_runs" TO "authenticated";
+GRANT SELECT ON TABLE "public"."ai_agent_runs" TO "authenticated";
 GRANT ALL ON TABLE "public"."ai_agent_runs" TO "service_role";
 
 
@@ -4613,8 +4613,7 @@ GRANT ALL ON TABLE "public"."channel_session_warmup" TO "service_role";
 
 
 
-GRANT ALL ON TABLE "public"."channel_sessions" TO "anon";
-GRANT ALL ON TABLE "public"."channel_sessions" TO "authenticated";
+GRANT INSERT,UPDATE,DELETE ON TABLE "public"."channel_sessions" TO "authenticated";
 GRANT ALL ON TABLE "public"."channel_sessions" TO "service_role";
 
 
@@ -4740,8 +4739,7 @@ GRANT ALL ON TABLE "public"."storage_redaction_queue" TO "service_role";
 
 
 
-GRANT ALL ON TABLE "public"."tenant_integrations" TO "anon";
-GRANT ALL ON TABLE "public"."tenant_integrations" TO "authenticated";
+GRANT INSERT,UPDATE,DELETE ON TABLE "public"."tenant_integrations" TO "authenticated";
 GRANT ALL ON TABLE "public"."tenant_integrations" TO "service_role";
 
 
@@ -4756,8 +4754,6 @@ GRANT ALL ON TABLE "public"."user_recovery_codes" TO "service_role";
 
 
 
-GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE ON TABLE "public"."webhook_events_log" TO "anon";
-GRANT SELECT,REFERENCES,TRIGGER,TRUNCATE ON TABLE "public"."webhook_events_log" TO "authenticated";
 GRANT ALL ON TABLE "public"."webhook_events_log" TO "service_role";
 
 
@@ -4860,17 +4856,12 @@ values (
 )
 on conflict (id) do nothing;
 
+-- ---- o pacote da LGPD sai pela rota de quem administra (migration 9789) ----
+-- Espelho de supabase/migrations/20261222100100_9789_pacote_lgpd_so_pela_rota.sql.
+-- O bucket não tem policy de leitura: quem lê é a service role, que assina a URL.
+-- O `drop` fica neste ponto, e não no fim do apêndice, para nenhuma passada do
+-- update.sh criar a policy (tests/unit/baseline-nao-constroi-o-que-derruba.test.ts).
 drop policy if exists "tenant_read_lgpd_exports" on storage.objects;
-create policy "tenant_read_lgpd_exports" on storage.objects for select
-  using (
-    bucket_id = 'lgpd-exports'
-    and exists (
-      select 1 from public.user_organizations uo
-      where uo.user_id = auth.uid()
-        and uo.revoked_at is null
-        and uo.organization_id = (split_part(name, '/', 1))::uuid
-    )
-  );
 
 -- ---- bucket de assets de skills (migration 0068) ----
 insert into storage.buckets (id, name, public, file_size_limit)
@@ -5821,9 +5812,11 @@ drop policy if exists "webhook_sources_select" on public.webhook_sources;
 -- A escrita de `webhook_sources` não nasce aqui: desde a 9619 ela é por comando
 -- (UPDATE + `_insert`/`_delete`), no bloco da 9619 do apêndice.
 
+-- A linha traz o endereço de recebimento da fonte: lê quem a tela atende, `manager` acima.
 create policy "webhook_sources_select" on public.webhook_sources
   for select using (
-    (organization_id in (select public.fn_user_org_ids()))
+    (organization_id in (select public.fn_user_org_ids())
+      and public.fn_role_at_least(organization_id, 'manager'))
     or public.fn_is_platform_admin()
   );
 
@@ -6959,7 +6952,11 @@ begin
     order by c.relname
  loop
    execute format('alter table public.%I enable row level security', r.relname);
+   -- A sessão no máximo lê a própria organização; quem escreve é o servidor. A tabela que
+   -- uma pessoa grava pela sessão liga a RLS e declara policy por comando com papel e o
+   -- `grant` do tamanho do uso no mesmo bloco que a cria.
    execute format('revoke all on public.%I from anon', r.relname);
+   execute format('revoke insert, update, delete, truncate, references, trigger on public.%I from authenticated', r.relname);
    execute format('drop policy if exists tenant_isolation_%s_all on public.%I', r.relname, r.relname);
    execute format(
      'create policy tenant_isolation_%s_all on public.%I for all
@@ -25749,6 +25746,12 @@ end $$;
 -- atravessam SÓ essa RLS, conferem o pertencimento no corpo (`fn_user_org_ids`),
 -- filtram o dono e devolvem ocupação (início/fim/transparência/situação), nunca
 -- conteúdo do evento. Idempotente: `create or replace` + revoke/grant.
+
+-- A 9786 mudou o TIPO DE RETORNO (cinco → oito colunas). O `drop` abaixo é o
+-- que permite reaplicar este bloco num banco que já tem a versão de oito
+-- colunas; a definição que VALE é a última do arquivo (apêndice da 9786, antes
+-- da VARREDURA anon), que recria com as oito.
+drop function if exists public.fn_agenda_ocupacao_google_do_dono(uuid, uuid, timestamptz, timestamptz);
 
 create or replace function public.fn_agenda_ocupacao_google_do_dono(
   p_org uuid,
@@ -52054,7 +52057,8 @@ notify pgrst, 'reload schema';
 -- `api_audit_log` — são levados ao estado que o worker teria gravado. Bloco
 -- IDÊNTICO, letra a letra, ao de
 -- `supabase/migrations/20261013000001_0651_pedido_lgpd_sem_email_vira_revisao_pendente.sql`
--- (o racional inteiro mora no cabeçalho dela); preso por
+-- (o racional inteiro mora no cabeçalho dela), SALVO o vocabulário do CHECK,
+-- que a 9781 ampliou aqui com `refused` (uma constraint, um bloco); preso por
 -- `tests/invariants/pedido-lgpd-sem-email-vira-revisao-pendente.test.ts`. Não
 -- cria função, então fica antes da VARREDURA anon só por ordem de apêndice.
 -- Reaplicável: a troca do CHECK é pulada quando ele já aceita o estado, e
@@ -52073,12 +52077,13 @@ begin
       from pg_constraint
      where conrelid = 'public.lgpd_requests'::regclass
        and conname = 'lgpd_requests_status_check'
-       and pg_get_constraintdef(oid) like '%''pending_review''%'
+       and pg_get_constraintdef(oid) like '%''refused''%'
   ) then
     alter table public.lgpd_requests drop constraint if exists lgpd_requests_status_check;
     alter table public.lgpd_requests add constraint lgpd_requests_status_check
       check (status = any (array['received'::text, 'processing'::text, 'completed'::text,
-                                 'failed'::text, 'expired'::text, 'pending_review'::text]));
+                                 'failed'::text, 'expired'::text, 'pending_review'::text,
+                                 'refused'::text]));
   end if;
 
   -- 2. Exportação presa: sem transporte de e-mail, ou titular sem endereço.
@@ -98399,6 +98404,930 @@ update public.conversations
  where metadata ->> 'origem_da_conversa' = 'comentario_do_youtube'
    and bot_silenced_until is distinct from 'infinity'::timestamptz;
 
+-- ---- permissão de turno e aceite da organização (migration 9771, #3477 → #5578) ----
+-- Espelho de supabase/migrations/20261219142619_9771_extensoes_permissao_de_turno.sql.
+-- Depois da ÚLTIMA definição de fn_extensions_configure e de fn_extensions_permissoes_validas (9767).
+
+-- manifest: **A permissão NOMEADA do turno e o ACEITE explícito da organização (#3076, adaptação do #3477; renumerada de 9640).** `turn.send`, `turn.handoff` e `turn.context` entram no conjunto fechado de `fn_extensions_permissoes_validas` (31 → 34 nomes, teto `between 1 and 34`), espelhando `EXTENSION_PERMISSIONS` em `lib/extensions/capacidades.ts`; `organization_extensions` ganha `accepted_permissions text[] not null default '{}'` com CHECK que aceita o vazio e exige o mesmo vocabulário quando há conteúdo — a coluna nasce VAZIA de propósito (backfill transformaria instalação em autorização, o que o #3456 recusou). `fn_extensions_configure` troca a assinatura de 7 para 8 argumentos (`p_accepted_permissions jsonb default null`: nulo preserva o aceite vigente), recusa `extension_invalid_input` para nome fora do manifesto e `extension_permission_not_accepted` na ATIVAÇÃO de fluxo sem cobertura, derivada do DESFECHO (`turn.send` para encerrar, `turn.send`+`turn.handoff` para passar a humano; `turn.context` é leitura opcional, nunca exigida). Desativar nunca é bloqueado. Os corpos partem das definições da 9767 (layout de extensão: `layout.apply` e `configuration.layout`) e só ACRESCENTAM o turno — a 9640 original partia dos corpos de antes da 9767, e qualquer ordem entre as duas apagava uma feature (turno ou layout) sem conflito de texto. Idempotente; espelho no `supabase/baseline.sql` logo antes da varredura de `anon` (0116).
+
+-- 9771 — A permissão NOMEADA do turno e o ACEITE da organização (issue #3076, PR #3477 → #5578)
+--
+-- O defeito que esta migration ajuda a fechar foi medido e recusado no PR #3456: o manifesto
+-- passou a aceitar `contributions.turn_flow` sem permissão nova, e a ativação genérica de uma
+-- extensão (a mesma que abre uma tela no menu) autorizava a extensão a RESPONDER AO CLIENTE e a
+-- ENTREGAR A CONVERSA a uma pessoa. A doutrina de extensões (item 3) é literal: **instalar não é
+-- autorizar**; e (item 6-bis) o efeito tem de ter concessão explícita, não herdada da ativação.
+--
+-- Três mudanças, todas conservadoras:
+--
+-- 1. `turn.send`, `turn.handoff` e `turn.context` entram no CONJUNTO FECHADO de permissões
+--    (`fn_extensions_permissoes_validas`), espelhando `lib/extensions/capacidades.ts` — a mesma
+--    lista dos dois lados é um invariante (`tests/invariants/extensoes-turno-consentimento.test.ts`
+--    e `lib/extensions/aceite-do-turno.test.ts`). `turn.handoff` é o efeito mais largo: quem passa
+--    a conversa a uma pessoa precisa também de `turn.send`, porque o aviso ao contato sai pelo
+--    mesmo turno. A derivação está no TypeScript (`permissoesDoFluxo`), e o banco exige a
+--    COBERTURA na ativação — nenhum dos dois lados aceita "só handoff". `turn.context` é leitura
+--    opcional do contexto já selecionado, com aceite próprio, e não entra na cobertura.
+--
+-- 2. `organization_extensions.accepted_permissions` — o ACEITE do dono da organização, coluna
+--    própria, default `{}`. Ela nasce VAZIA de propósito: nenhuma instalação anterior aceitou
+--    permissão de turno, porque nenhuma podia pedir (o vocabulário não existia). Fazer backfill
+--    com o que o manifesto declara seria transformar instalação em autorização. É outra coluna
+--    que `consented_areas` (9442): aquela é o consentimento por ÁREA do módulo conectado; esta é o
+--    aceite de EFEITO do pacote declarativo. Os perfis não se cruzam (o manifesto conectado só
+--    declara permissão de área).
+--
+-- 3. `fn_extensions_configure` ganha `p_accepted_permissions` e passa a recusar a ATIVAÇÃO de um
+--    fluxo cujas permissões não estejam aceitas (`extension_permission_not_accepted`). É a mesma
+--    regra do runtime (`lib/extensions/aceite-do-turno.ts`), escrita duas vezes de propósito: o app
+--    não é a última linha de defesa de um efeito que fala com o cliente. Desativar NUNCA é
+--    bloqueado — a reversão é o que garante que a organização pode voltar atrás sem aceitar nada.
+--    O corpo parte da ÚLTIMA definição da `main` (9767: a reserva e a revogação do token do módulo
+--    conectado, da 9441, e a validação de `configuration.layout`), e não de uma anterior: copiar
+--    uma anterior apagaria a revogação do token ou a validação do layout.
+--
+-- Renumerada de 9640 (19/12): a 9767 (layout de extensão, #5977) entrou na `main` antes e redefine
+-- `fn_extensions_permissoes_validas` (31 nomes, com `layout.apply`) e `fn_extensions_configure` (7
+-- argumentos, revalidando `configuration.layout`). Com o número antigo, a 9767 rodava DEPOIS desta na
+-- cadeia, apagava as 3 permissões de turno e recriava a assinatura de 7 ao lado da de 8; no baseline,
+-- quem viesse por último apagava a outra feature. Esta versão roda depois da 9767, parte dos corpos
+-- DELA e só acrescenta o turno: as 34 permissões, e o `configure` revalida o layout E o aceite juntos.
+--
+-- Histórico: estas mudanças nasceram como as propostas 0798 e 0800 do #3477 (26/10), nunca
+-- aplicadas na `main`; a fonte original 0767 é de @webtecnica (commit 0d93c5489d). Esta migration
+-- as consolida com o número de hoje.
+--
+-- Idempotente: `create or replace`, `drop function if exists` da assinatura antiga, `add column if
+-- not exists` e o par `drop constraint if exists` + `add constraint` do CHECK.
+
+-- ── 1. O conjunto fechado cresce de 31 para 34 nomes ───────────────────────────────────────────
+create or replace function public.fn_extensions_permissoes_validas(p_permissions jsonb)
+returns boolean language sql immutable set search_path = public, pg_temp as $$
+  select p_permissions is not null
+    and jsonb_typeof(p_permissions) = 'array'
+    and jsonb_array_length(p_permissions) between 1 and 34
+    and not exists (
+      select 1 from jsonb_array_elements(p_permissions) e
+      where jsonb_typeof(e.value) <> 'string'
+         or e.value #>> '{}' not in (
+              'navigation.tasks', 'navigation.inbox', 'navigation.kanban',
+              'navigation.contacts', 'navigation.agenda', 'navigation.radar',
+              'theme.apply', 'layout.apply', 'dados.proprios',
+              'area.contatos.leitura', 'area.contatos.escrita',
+              'area.negocios.leitura', 'area.negocios.escrita',
+              'area.conversas.leitura', 'area.conversas.escrita',
+              'area.agenda.leitura', 'area.agenda.escrita',
+              'area.funis.leitura', 'area.funis.escrita',
+              'area.agentes_ia.leitura', 'area.agentes_ia.escrita',
+              'area.catalogo.leitura', 'area.catalogo.escrita',
+              'area.configuracao.leitura', 'area.configuracao.escrita',
+              'area.analise.leitura', 'area.analise.escrita',
+              'area.tarefas.leitura', 'area.tarefas.escrita',
+              'area.financeiro.leitura', 'area.financeiro.escrita',
+              'turn.send', 'turn.handoff', 'turn.context')
+    )
+    and (select count(distinct e.value) from jsonb_array_elements(p_permissions) e)
+        = jsonb_array_length(p_permissions);
+$$;
+
+revoke execute on function public.fn_extensions_permissoes_validas(jsonb) from public, anon;
+revoke execute on function public.fn_extensions_permissoes_validas(jsonb) from authenticated;
+grant execute on function public.fn_extensions_permissoes_validas(jsonb) to service_role;
+
+-- ── 2. O aceite é uma coluna da ORGANIZAÇÃO, não do pacote ────────────────────────────────────
+alter table public.organization_extensions
+  add column if not exists accepted_permissions text[] not null default '{}';
+
+-- O CHECK aceita o vazio (nada aceito ainda) e, quando há conteúdo, exige o MESMO conjunto
+-- fechado do manifesto — inclusive unicidade. Sem isso, uma linha gravada por outro caminho
+-- (SQL manual, RPC futura) poderia carregar um nome inventado e o runtime o trataria como
+-- concessão. A função acima já é a de 34 nomes neste ponto.
+alter table public.organization_extensions
+  drop constraint if exists organization_extensions_accepted_permissions_check;
+alter table public.organization_extensions
+  add constraint organization_extensions_accepted_permissions_check
+  check (
+    cardinality(accepted_permissions) = 0
+    or public.fn_extensions_permissoes_validas(to_jsonb(accepted_permissions))
+  );
+
+comment on column public.organization_extensions.accepted_permissions is
+  'Permissões de EFEITO (turn.send/turn.handoff/turn.context) que o dono da organização aceitou explicitamente. Vazio = nenhuma. A ativação não preenche esta coluna (#3076).';
+
+-- ── 3. O gravador da configuração passa a exigir COBERTURA para ativar um fluxo ────────────────
+-- A assinatura de SETE argumentos (a da 9767) deixa de existir. Sem o `drop`, as duas assinaturas
+-- conviveriam e a chamada de sete nomes ficaria AMBÍGUA (`function is not unique`).
+drop function if exists public.fn_extensions_configure(uuid,uuid,uuid,uuid,integer,boolean,jsonb);
+
+create or replace function public.fn_extensions_configure(
+  p_actor uuid, p_organization uuid, p_installation uuid, p_operation uuid,
+  p_expected_revision integer, p_enabled boolean, p_configuration jsonb,
+  p_accepted_permissions jsonb default null)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_request jsonb := jsonb_build_object('kind','configure','actor',p_actor,'organization',p_organization,
+    'installation',p_installation,'expected_revision',p_expected_revision,'enabled',p_enabled,
+    'configuration',p_configuration,'accepted_permissions',p_accepted_permissions);
+  v_op public.extension_operations; v_link public.organization_extensions; v_config jsonb; v_manifest jsonb;
+  v_removed_at timestamptz;
+  v_accepted text[];
+  v_required text[];
+begin
+  if p_organization is null or p_operation is null or p_installation is null or p_expected_revision is null
+    or p_expected_revision < 0 or p_enabled is null then
+    raise exception using errcode='P0001',message='extension_invalid_input';
+  end if;
+  perform public.fn_extensions_assert_actor(p_actor,p_organization);
+  perform pg_advisory_xact_lock(hashtextextended(p_operation::text,255));
+  perform public.fn_extensions_assert_actor(p_actor,p_organization);
+  select * into v_op from public.extension_operations where id=p_operation;
+  if found then
+    if v_op.request_fingerprint <> public.fn_extensions_fingerprint(v_request) then
+      raise exception using errcode='P0001',message='extension_idempotency_conflict';
+    end if;
+    return to_jsonb(v_op) || jsonb_build_object('applied_now', false);
+  end if;
+  perform 1 from public.organizations where id=p_organization for update;
+  perform public.fn_extensions_assert_actor(p_actor,p_organization);
+  -- FOR SHARE na instalação serializa a ativação com toda troca de ponteiro e com a remoção
+  -- (que faz UPDATE na instalação antes dos vínculos). Sem isso, configurar e remover ao mesmo
+  -- tempo deixava um vínculo ativo numa extensão removida, que nenhuma tela desativava.
+  select i.removed_at, a.manifest into v_removed_at, v_manifest
+    from public.extension_installations i join public.extension_artifacts a on a.id=i.artifact_id
+    where i.id=p_installation for share of i;
+  if not found then raise exception using errcode='P0001',message='extension_installation_not_found'; end if;
+  if v_removed_at is not null then raise exception using errcode='P0001',message='extension_removed'; end if;
+  select * into v_link from public.organization_extensions where organization_id=p_organization and installation_id=p_installation;
+  if coalesce(v_link.revision,0) <> p_expected_revision then
+    raise exception using errcode='P0001',message='extension_revision_conflict';
+  end if;
+
+  -- O aceite vigente. `p_accepted_permissions` nulo = "não estou aceitando nada agora";
+  -- o que já estava aceito permanece (uma troca de densidade não revoga concessão).
+  v_accepted := coalesce(v_link.accepted_permissions, '{}'::text[]);
+  if p_accepted_permissions is not null then
+    -- Só se aceita o que o PACOTE pede e o vocabulário conhece. Aceitar um nome que o manifesto
+    -- não declara seria conceder autoridade para um efeito que a versão vigente não tem — e o
+    -- contrário (aceitar sem o pacote pedir) é a "ativação genérica" que o #3456 recusou.
+    if jsonb_typeof(p_accepted_permissions) <> 'array'
+      or jsonb_array_length(p_accepted_permissions) = 0
+      or not public.fn_extensions_permissoes_validas(p_accepted_permissions)
+      or exists (
+        select 1 from jsonb_array_elements_text(p_accepted_permissions) e
+        where not (coalesce(v_manifest->'permissions','[]'::jsonb) ? e)
+      ) then
+      raise exception using errcode='P0001',message='extension_invalid_input';
+    end if;
+    v_accepted := array(select jsonb_array_elements_text(p_accepted_permissions));
+  end if;
+
+  -- A COBERTURA, derivada do DESFECHO do fluxo (nunca de um campo paralelo): encerrar a coleta
+  -- pede `turn.send`; passar para humano pede `turn.send` + `turn.handoff`. Ativar sem cobertura
+  -- é o caso do #3456, e aqui ele morre antes de qualquer turno acontecer.
+  if v_manifest->'contributions'->'turn_flow' is not null then
+    v_required := case
+      when v_manifest->'contributions'->'turn_flow'->'desfecho'->>'tipo' = 'passar_para_humano'
+        then array['turn.send','turn.handoff']
+      else array['turn.send']
+    end;
+    if p_enabled and not (v_required <@ v_accepted) then
+      raise exception using errcode='P0001',message='extension_permission_not_accepted';
+    end if;
+  end if;
+
+  v_config := coalesce(p_configuration,v_link.configuration,v_manifest->'configuration');
+  if v_config is null or jsonb_typeof(v_config) <> 'object'
+    or not (v_config ?& array['density','show_description']) or v_config - array['density','show_description','theme','layout'] <> '{}'::jsonb
+    or v_config->>'density' is null or v_config->>'density' not in ('comfortable','compact')
+    or jsonb_typeof(v_config->'show_description') is distinct from 'boolean'
+    or (v_config ? 'theme' and (v_config->>'theme' is null or v_config->>'theme' not in ('sage','clay','mist','plum','olive')))
+    or (v_config ? 'layout' and (v_config->>'layout' is null or v_config->>'layout' not in ('inbox-em-trilho'))) then
+    raise exception using errcode='P0001',message='extension_invalid_input';
+  end if;
+  if p_enabled and not coalesce(v_link.enabled,false) and
+    (select count(*) from public.organization_extensions where organization_id=p_organization and enabled) >= 8 then
+    raise exception using errcode='P0001',message='extension_active_limit';
+  end if;
+  insert into public.organization_extensions(organization_id,installation_id,enabled,configuration,accepted_permissions,revision,updated_by)
+    values(p_organization,p_installation,p_enabled,v_config,v_accepted,p_expected_revision+1,p_actor)
+    on conflict (organization_id,installation_id) do update set enabled=excluded.enabled,configuration=excluded.configuration,
+      accepted_permissions=excluded.accepted_permissions,
+      revision=excluded.revision,updated_by=excluded.updated_by,updated_at=now(),
+      -- Ativar apaga a marca da remoção; desativar ou mudar a densidade a preserva.
+      deactivated_by_removal_at=case when excluded.enabled then null else organization_extensions.deactivated_by_removal_at end
+    returning * into v_link;
+  -- Módulo conectado (spec 33, F2): só o perfil `connected` tem token. Ativar reserva a vaga (dispara o teto de
+  -- 50 por organização: a exceção PT409 sobe e desfaz a ativação inteira); desativar revoga o token do par.
+  if v_manifest->>'profile' = 'connected' then
+    if p_enabled then
+      perform public.fn_extensions_module_token_reserve(p_organization, p_installation);
+    else
+      perform public.fn_extensions_module_token_revoke(p_organization, p_installation, p_actor);
+    end if;
+  end if;
+  insert into public.extension_operations(id,kind,status,actor_id,organization_id,installation_id,request,request_fingerprint,result)
+    values(p_operation,'configure','completed',p_actor,p_organization,p_installation,v_request,
+      public.fn_extensions_fingerprint(v_request),jsonb_build_object('organization_extension',to_jsonb(v_link))) returning * into v_op;
+  return to_jsonb(v_op) || jsonb_build_object('applied_now', true);
+end $$;
+
+revoke execute on function public.fn_extensions_configure(uuid,uuid,uuid,uuid,integer,boolean,jsonb,jsonb) from public, anon;
+revoke execute on function public.fn_extensions_configure(uuid,uuid,uuid,uuid,integer,boolean,jsonb,jsonb) from authenticated;
+grant execute on function public.fn_extensions_configure(uuid,uuid,uuid,uuid,integer,boolean,jsonb,jsonb) to service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- desfazer uma importação: lote marcado e desfazer atômico (migration 9772) ----
+-- Espelho da 9772. ENTRA ANTES DA VARREDURA anon: cria função.
+alter table public.import_batches add column if not exists undone_at timestamptz;
+alter table public.import_batches add column if not exists undone_by uuid references auth.users(id) on delete set null;
+
+-- O uso de um registro, lido do CATÁLOGO: um `exists` por chave estrangeira que aponta para
+-- `p_alvo(id)` (inclusive FK composta `(organization_id, x_id)`), menos os pares `tabela.coluna`
+-- de `p_excluir`. Completo por construção: FK nova para `contacts` entra sozinha, inclusive a de
+-- módulo, que só existe depois de instalado. `import_rows` só conta a linha de OUTRO lote ($1).
+create or replace function public.fn_importacao_uso_por_fk(p_alvo regclass, p_ref text, p_excluir text[])
+returns text
+language sql
+stable
+set search_path = ''
+as $f$
+  select coalesce(string_agg(
+           format('exists (select 1 from %I.%I x where x.%I = %s%s)',
+                  n.nspname, cl.relname, a.attname, p_ref,
+                  case when n.nspname = 'public' and cl.relname = 'import_rows' then ' and x.batch_id <> $1' else '' end),
+           ' or ' order by n.nspname, cl.relname, a.attname), 'false')
+    from pg_catalog.pg_constraint k
+    join pg_catalog.pg_class cl on cl.oid = k.conrelid
+    join pg_catalog.pg_namespace n on n.oid = cl.relnamespace
+    cross join lateral unnest(k.conkey, k.confkey) as u(col, fcol)
+    join pg_catalog.pg_attribute a on a.attrelid = k.conrelid and a.attnum = u.col
+    join pg_catalog.pg_attribute fa on fa.attrelid = k.confrelid and fa.attnum = u.fcol
+   where k.contype = 'f'
+     and k.confrelid = p_alvo
+     and fa.attname = 'id'
+     and not (cl.relname || '.' || a.attname = any (p_excluir))
+$f$;
+revoke execute on function public.fn_importacao_uso_por_fk(regclass, text, text[]) from public, anon, authenticated;
+grant execute on function public.fn_importacao_uso_por_fk(regclass, text, text[]) to service_role;
+
+-- Desfazer uma importação numa transação só. `p_apagar = false` é a PRÉVIA (mesma régua, nada
+-- muda); `true` apaga. A org vem da sessão, na rota; esta função não decide quem pode.
+--  1. Trava o lote (`undone_at is null` → marcado): dois pedidos ao mesmo tempo, só um apaga.
+--  2. Trava as fichas do lote (`for update`): quem grava uma linha nova apontando para elas
+--     espera; a instrução seguinte já enxerga o que entrou. E o DELETE confere o uso de novo.
+--  3. Contatos, pessoas e empresas, nessa ordem, cada um só se nasceu no lote e não teve uso.
+-- Devolve os ids REALMENTE apagados e o que ficou, com o motivo.
+create or replace function public.fn_importacao_desfazer(p_org uuid, p_lote uuid, p_ator uuid, p_apagar boolean)
+returns jsonb
+language plpgsql
+volatile
+set search_path = ''
+as $f$
+declare
+  v_lote public.import_batches%rowtype;
+  v_inicio timestamptz;
+  v_corte timestamptz;
+  v_uso text;
+  v_avaliados jsonb;
+  v_contatos uuid[];
+  v_pessoas uuid[];
+  v_empresas uuid[];
+  v_mantidos jsonb := '[]'::jsonb;
+begin
+  if p_apagar then
+    update public.import_batches b set undone_at = now(), undone_by = p_ator
+     where b.organization_id = p_org and b.id = p_lote and b.undone_at is null
+       and b.status = 'completed' and b.completed_at is not null
+    returning * into v_lote;
+  else
+    select * into v_lote from public.import_batches b
+     where b.organization_id = p_org and b.id = p_lote and b.undone_at is null
+       and b.status = 'completed' and b.completed_at is not null;
+  end if;
+  if not found then
+    select * into v_lote from public.import_batches b where b.organization_id = p_org and b.id = p_lote;
+    return jsonb_build_object('erro', case
+      when not found then 'nao_encontrado'
+      when v_lote.undone_at is not null then 'ja_desfeito'
+      else 'em_andamento' end);
+  end if;
+  -- Folga de 60 s nas duas pontas: o enriquecimento e os gatilhos gravam logo depois do lote.
+  v_inicio := v_lote.created_at - interval '60 seconds';
+  v_corte := v_lote.completed_at + interval '60 seconds';
+
+  -- ── Contatos ($1 lote, $2 corte, $3 org, $4 ids) ──
+  if p_apagar then
+    perform 1 from public.contacts c
+     where c.organization_id = p_org
+       and c.id in (select r.contact_id from public.import_rows r where r.organization_id = p_org and r.batch_id = p_lote)
+     for update of c;
+  end if;
+  v_uso := public.fn_importacao_uso_por_fk('public.contacts'::regclass, 'c.id', '{}'::text[])
+    || ' or exists (select 1 from public.crm_lead_links x where x.target_kind = ''contact'' and x.target_id = c.id)';
+  execute format($q$
+    select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'motivo', case
+             when not (c.source = 'import_csv' and c.source_metadata ->> 'import_batch_id' = $1::text) then 'ja_existia'
+             when %s then 'tem_atividade'
+             when c.updated_at > $2 then 'editado_depois' end)), '[]'::jsonb)
+      from public.contacts c
+     where c.organization_id = $3
+       and c.id in (select r.contact_id from public.import_rows r where r.organization_id = $3 and r.batch_id = $1)
+  $q$, v_uso) into v_avaliados using p_lote, v_corte, p_org;
+  select coalesce(array_agg((e ->> 'id')::uuid), '{}') into v_contatos
+    from jsonb_array_elements(v_avaliados) e where e ->> 'motivo' is null;
+  select v_mantidos || coalesce(jsonb_agg(jsonb_build_object('tipo', 'contato', 'id', e ->> 'id', 'motivo', e ->> 'motivo')), '[]'::jsonb)
+    into v_mantidos from jsonb_array_elements(v_avaliados) e where e ->> 'motivo' is not null;
+  if p_apagar then
+    execute format($q$
+      with d as (
+        delete from public.contacts c
+         where c.organization_id = $3 and c.id = any($4)
+           and c.source = 'import_csv' and c.source_metadata ->> 'import_batch_id' = $1::text
+           and c.updated_at <= $2
+           and not (%s)
+        returning c.id)
+      select coalesce(array_agg(d.id), '{}') from d
+    $q$, v_uso) into v_contatos using p_lote, v_corte, p_org, v_contatos;
+  end if;
+
+  -- ── Pessoas ($1 lote, $2 corte, $3 org, $4 ids, $5 início, $6 autor, $7 contatos que saem) ──
+  if p_apagar then
+    perform 1 from public.people p
+     where p.organization_id = p_org
+       and p.id in (select r.person_id from public.import_rows r where r.organization_id = p_org and r.batch_id = p_lote)
+     for update of p;
+  end if;
+  v_uso := public.fn_importacao_uso_por_fk('public.people'::regclass, 'p.id',
+    array['contacts.person_id', 'company_people.person_id']);
+  execute format($q$
+    select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'motivo', case
+             when not (p.created_at between $5 and $2 and p.created_by is not distinct from $6) then 'ja_existia'
+             when exists (select 1 from public.contacts x where x.person_id = p.id and not (x.id = any($7))) then 'tem_contato'
+             when exists (select 1 from public.company_people x where x.person_id = p.id and x.created_at > $2) then 'vinculo_novo'
+             when %s then 'tem_atividade'
+             when p.updated_at > $2 then 'editado_depois' end)), '[]'::jsonb)
+      from public.people p
+     where p.organization_id = $3
+       and p.id in (select r.person_id from public.import_rows r where r.organization_id = $3 and r.batch_id = $1)
+  $q$, v_uso) into v_avaliados using p_lote, v_corte, p_org, null::uuid[], v_inicio, v_lote.created_by, v_contatos;
+  select coalesce(array_agg((e ->> 'id')::uuid), '{}') into v_pessoas
+    from jsonb_array_elements(v_avaliados) e where e ->> 'motivo' is null;
+  select v_mantidos || coalesce(jsonb_agg(jsonb_build_object('tipo', 'pessoa', 'id', e ->> 'id', 'motivo', e ->> 'motivo')), '[]'::jsonb)
+    into v_mantidos from jsonb_array_elements(v_avaliados) e where e ->> 'motivo' is not null;
+  if p_apagar then
+    execute format($q$
+      with d as (
+        delete from public.people p
+         where p.organization_id = $3 and p.id = any($4)
+           and p.created_at between $5 and $2 and p.created_by is not distinct from $6
+           and not exists (select 1 from public.contacts x where x.person_id = p.id and not (x.id = any($7)))
+           and not exists (select 1 from public.company_people x where x.person_id = p.id and x.created_at > $2)
+           and p.updated_at <= $2
+           and not (%s)
+        returning p.id)
+      select coalesce(array_agg(d.id), '{}') from d
+    $q$, v_uso) into v_pessoas using p_lote, v_corte, p_org, v_pessoas, v_inicio, v_lote.created_by, v_contatos;
+  end if;
+
+  -- ── Empresas ($1 lote, $2 corte, $3 org, $4 ids, $5 início, $6 autor, $7 contatos, $8 pessoas que saem) ──
+  if p_apagar then
+    perform 1 from public.companies e
+     where e.organization_id = p_org
+       and e.id in (select r.company_id from public.import_rows r where r.organization_id = p_org and r.batch_id = p_lote)
+     for update of e;
+  end if;
+  v_uso := public.fn_importacao_uso_por_fk('public.companies'::regclass, 'e.id',
+    array['contacts.company_id', 'company_people.company_id']);
+  execute format($q$
+    select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'motivo', case
+             when not (e.created_at between $5 and $2 and e.created_by is not distinct from $6) then 'ja_existia'
+             when exists (select 1 from public.company_people x where x.company_id = e.id and not (x.person_id = any($8))) then 'tem_pessoa'
+             when exists (select 1 from public.contacts x where x.company_id = e.id and not (x.id = any($7))) then 'tem_contato'
+             when %s then 'tem_atividade' end)), '[]'::jsonb)
+      from public.companies e
+     where e.organization_id = $3
+       and e.id in (select r.company_id from public.import_rows r where r.organization_id = $3 and r.batch_id = $1)
+  $q$, v_uso) into v_avaliados using p_lote, v_corte, p_org, null::uuid[], v_inicio, v_lote.created_by, v_contatos, v_pessoas;
+  select coalesce(array_agg((e ->> 'id')::uuid), '{}') into v_empresas
+    from jsonb_array_elements(v_avaliados) e where e ->> 'motivo' is null;
+  select v_mantidos || coalesce(jsonb_agg(jsonb_build_object('tipo', 'empresa', 'id', e ->> 'id', 'motivo', e ->> 'motivo')), '[]'::jsonb)
+    into v_mantidos from jsonb_array_elements(v_avaliados) e where e ->> 'motivo' is not null;
+  if p_apagar then
+    execute format($q$
+      with d as (
+        delete from public.companies e
+         where e.organization_id = $3 and e.id = any($4)
+           and e.created_at between $5 and $2 and e.created_by is not distinct from $6
+           and not exists (select 1 from public.company_people x where x.company_id = e.id and not (x.person_id = any($8)))
+           and not exists (select 1 from public.contacts x where x.company_id = e.id and not (x.id = any($7)))
+           and not (%s)
+        returning e.id)
+      select coalesce(array_agg(d.id), '{}') from d
+    $q$, v_uso) into v_empresas using p_lote, v_corte, p_org, v_empresas, v_inicio, v_lote.created_by, v_contatos, v_pessoas;
+  end if;
+
+  return jsonb_build_object('contatos', to_jsonb(v_contatos), 'pessoas', to_jsonb(v_pessoas),
+                            'empresas', to_jsonb(v_empresas), 'mantidos', v_mantidos);
+end;
+$f$;
+revoke execute on function public.fn_importacao_desfazer(uuid, uuid, uuid, boolean) from public, anon, authenticated;
+grant execute on function public.fn_importacao_desfazer(uuid, uuid, uuid, boolean) to service_role;
+
+-- ---- a campanha varia a espera entre as mensagens (migration 9773) ----
+-- Espelho da 9773: uma coluna opcional e a restrição de sanidade dela.
+alter table public.campaigns add column if not exists intervalo_max_segundos integer;
+alter table public.campaigns drop constraint if exists campaigns_intervalo_max_check;
+alter table public.campaigns add constraint campaigns_intervalo_max_check check (
+  intervalo_max_segundos is null
+  or (intervalo_segundos is not null
+      and intervalo_max_segundos between 1 and 86400
+      and intervalo_max_segundos >= intervalo_segundos)
+);
+
+-- ---- a organização parada pelo store/redact da Nuvemshop volta a operar (migration 9774) ----
+-- Espelho da 9774 (critério e porquê no cabeçalho dela). Os contatos já
+-- anonimizados não voltam. Idempotente: a curada sai do `status = 'redacted'`.
+do $cura_9774$
+declare
+  v_org record;
+  v_status text;
+begin
+  for v_org in
+    select o.id, o.redacted_at, (o.suspended_at is not null) as estava_suspensa
+      from public.organizations o
+     where o.status = 'redacted'
+       and exists (
+         select 1 from public.lgpd_requests r
+          where r.organization_id = o.id
+            and r.request_type = 'store_redact'
+            and r.scope = 'tenant'
+            and r.status in ('completed', 'pending_review')
+            and o.redacted_at between r.received_at and r.completed_at)
+       and not exists (
+         select 1 from public.lgpd_requests r
+          where r.organization_id = o.id
+            and r.scope = 'tenant'
+            and r.request_type <> 'store_redact')
+     for update of o
+  loop
+    v_status := case when v_org.estava_suspensa then 'suspended' else 'active' end;
+
+    update public.organizations
+       set status = v_status, redacted_at = null
+     where id = v_org.id;
+
+    if v_status = 'active' then
+      perform public.fn_org_parada_descarta_fila(v_org.id);
+    end if;
+
+    insert into public.api_audit_log (organization_id, action, resource_type, resource_id, metadata, bypassed_rls)
+    values (v_org.id, 'lgpd.store_redact_org_restored', 'organization', v_org.id,
+            jsonb_build_object('migration', '9774', 'status_restaurado', v_status,
+                               'redacted_at_anterior', v_org.redacted_at,
+                               'contatos_restaurados', false),
+            true);
+  end loop;
+end
+$cura_9774$;
+
+-- ---- a proposta de retomar encerra quando o negócio fecha (migration 9777) ----
+-- Espelho da 9777 (motivo e a armadilha do `AFTER UPDATE OF status` sozinho no
+-- cabeçalho dela). Cria função: por isso fica ANTES da VARREDURA anon.
+create or replace function public.fn_encerra_reativacao_no_fecho_do_negocio()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $fn$
+begin
+  update public.crm_lead_reactivations
+     set status = 'expired',
+         decided_at = now()
+   where organization_id = new.organization_id
+     and lead_id = new.id
+     and status = 'pending';
+  return null;
+end
+$fn$;
+
+revoke execute on function public.fn_encerra_reativacao_no_fecho_do_negocio() from public, anon;
+revoke execute on function public.fn_encerra_reativacao_no_fecho_do_negocio() from authenticated;
+
+drop trigger if exists trg_crm_leads_encerra_reativacao_no_fecho on public.crm_leads;
+create trigger trg_crm_leads_encerra_reativacao_no_fecho
+  after update of status, stage_id on public.crm_leads
+  for each row
+  when (old.status = 'open' and new.status in ('won', 'lost'))
+  execute function public.fn_encerra_reativacao_no_fecho_do_negocio();
+
+-- ---- o pedido LGPD pode ser recusado (migration 9781) ----
+-- A 9781 acrescenta `refused` ao CHECK de `lgpd_requests.status`. Uma
+-- constraint, um bloco (`tests/unit/baseline-constraint-reconstruida.test.ts`):
+-- o valor novo entrou no bloco ÚNICO que reconstrói esse CHECK, o da 0651
+-- ("pedido de LGPD sem e-mail vira revisão pendente"), que agora tem o
+-- vocabulário final e se pula quando o CHECK já aceita `refused`. Aqui não há
+-- SQL.
+
+-- ---- marca de execução do pedido LGPD (migration 9784) ----
+-- Espelho EXATO de `supabase/migrations/20261221064600_9784_marca_de_execucao_do_pedido_lgpd.sql`.
+-- Antes da VARREDURA anon; não cria função.
+-- manifest: **O pedido LGPD ganha a marca de execução que separa a passada que parou na trava da reinstalação recente da que já executou (#6741, opção B).** `lgpd_requests.execucao_iniciada_em timestamptz` é coluna nullable, gravada pelo worker de anonimização DEPOIS da trava da reinstalação recente e ANTES do primeiro efeito colateral (`desconectarNuvemshop`/`anonimizarPedidosDaNuvemshop`); a passada que para na trava não a grava. A recusa confere a coluna nula no `where` do update. Pedidos anteriores à coluna que podem ter executado recebem a marca no backfill desta migration (uma vez, só quando a coluna nasce); nulos de propósito são os novos que pararam na trava. Espelho idêntico no apêndice do `supabase/baseline.sql`, antes da VARREDURA anon.
+
+-- A MARCA É COLUNA, NÃO CHAVE DE `request_payload` (#6741).
+--
+-- O worker e as rotas reescrevem `request_payload` por leitura-modificação-
+-- escrita (art. 12.º, aprovação, aviso da recusa, catch do worker). Uma chave
+-- poderia ser sobrescrita por uma escrita concorrente com o payload lido antes
+-- dela — apagando a prova de execução — e o payload vem de webhook externo,
+-- onde ninguém deveria poder escolher a marca. A coluna só é escrita pelo
+-- worker, depois da trava, no mesmo update que antecede qualquer efeito; não
+-- existe rota nem caminho que a zere. Onde do update de recusa usa
+-- `execucao_iniciada_em is null`, fato atômico no banco.
+--
+-- Backfill conservador dos pedidos anteriores à coluna: quem já tinha
+-- tentativa (`attempts > 0`) ou saiu de `received` pode ter executado uma
+-- passada antes de a marca existir; fica marcado e NÃO é recusável. Pedido em
+-- `received` com `attempts = 0` nunca executou (todo efeito vem depois do
+-- claim, que soma 1). O bloco roda de novo a cada `baseline.sql`, mas o
+-- backfill só acontece quando a coluna nasce (`if not exists` em
+-- information_schema.columns): um pedido novo que pare na trava depois da
+-- migration permanece nulo.
+
+do $$
+begin
+  if not exists (
+    select 1
+      from information_schema.columns
+     where table_schema = 'public'
+       and table_name = 'lgpd_requests'
+       and column_name = 'execucao_iniciada_em'
+  ) then
+    alter table public.lgpd_requests
+      add column execucao_iniciada_em timestamptz;
+
+    update public.lgpd_requests
+       set execucao_iniciada_em = coalesce(updated_at, received_at)
+     where execucao_iniciada_em is null
+       and (attempts > 0 or status <> 'received');
+  end if;
+end $$;
+
+comment on column public.lgpd_requests.execucao_iniciada_em is
+  'Instante da passada do worker que cruzou a trava da reinstalação recente e vai iniciar efeitos colaterais (#6741). Nulo = nenhuma passada executou; a recusa do pending_review da trava exige nulo.';
+
+-- ---- o aviso de agenda parada é por conexão, com nome e última sincronização (migration 9786) ----
+-- Espelho EXATO de `supabase/migrations/20261221120000_9786_agenda_aviso_por_conexao.sql`.
+-- Entra ANTES da VARREDURA anon: cria função, e a varredura cura o EXECUTE de anon.
+-- manifest: **O aviso de agenda parada passa a dizer QUAL agenda e DESDE QUANDO (#6764).** `fn_agenda_ocupacao_google_do_dono` passa a devolver também `connection_id`, `connection_provider` e `connection_last_sync_at` junto das cinco colunas de ocupação; a coleta deduplica o aviso por CONEXÃO, com o nome do provedor (`Google` / `Microsoft`) e `desde` em ISO — e a tela formata essa data. A conexão caída continua OCUPANDO (a régua de ocupação não muda); só a informação do aviso fica precisa. Título, descrição e participantes do evento seguem fora do retorno.
+--
+-- A função mudou o TIPO de retorno (cinco → oito colunas): `create or replace`
+-- não muda tipo de retorno em Postgres, então o caminho idempotente é
+-- `drop function if exists` seguido de `create function`, com os mesmos grants
+-- depois (revoke de public/anon, grant a authenticated/service_role).
+--
+-- As guardas de pertencimento são as mesmas da migration 0260: a RLS de
+-- `calendar_connections` esconde a conexão do dono de um atendente, e sem
+-- atravessá-la só o que a pessoa logada enxerga conta como ocupação (#879).
+
+drop function if exists public.fn_agenda_ocupacao_google_do_dono(uuid, uuid, timestamptz, timestamptz);
+
+create function public.fn_agenda_ocupacao_google_do_dono(
+  p_org uuid,
+  p_owner uuid,
+  p_de timestamptz,
+  p_ate timestamptz
+)
+returns table (
+  starts_at timestamptz,
+  ends_at timestamptz,
+  transparency text,
+  status text,
+  connection_status text,
+  connection_id uuid,
+  connection_provider text,
+  connection_last_sync_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select e.starts_at,
+         e.ends_at,
+         e.transparency,
+         e.status,
+         c.status,
+         c.id,
+         c.provider,
+         c.last_sync_at
+    from public.calendar_selected_external_events e
+    join public.calendar_connections c
+      on c.organization_id = e.organization_id
+     and c.id = e.connection_id
+   where (auth.uid() is null
+          or p_org in (select public.fn_user_org_ids())
+          or public.fn_is_platform_admin())
+     and e.organization_id = p_org
+     and c.user_id = p_owner
+     -- Cruzamento ESTRITO, a régua de `colide`: encostar não é ocupar.
+     and e.starts_at < p_ate
+     and e.ends_at > p_de;
+$$;
+
+revoke execute on function public.fn_agenda_ocupacao_google_do_dono(uuid, uuid, timestamptz, timestamptz) from public, anon;
+grant  execute on function public.fn_agenda_ocupacao_google_do_dono(uuid, uuid, timestamptz, timestamptz) to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- opção por conexão de não pausar antes da primeira resposta (migration 9787, #6779) ----
+-- Espelho EXATO de `supabase/migrations/20261221115200_9787_pausa_antes_da_primeira_resposta.sql`.
+-- Antes da VARREDURA anon (cria função); idempotente (`create or replace`).
+-- manifest: **Opção POR CONEXÃO para a IA não pausar antes da primeira resposta do contato (prospecção externa, #6779).** Cria `fn_definir_pausa_antes_da_primeira_resposta(p_org uuid, p_canal uuid, p_ligado boolean)`, no molde da 0545: grava só a chave `nao_pausar_antes_da_primeira_resposta` em `channel_sessions.metadata` com `jsonb_set(..., create_missing=true)`, preservando `disabled`, `ai_gate` e as demais chaves; `where archived_at is null`, devolve linhas afetadas. Sem backfill (ausente = desligada, o padrão). Revoga EXECUTE de public, anon e authenticated; grant só a service_role. Idempotente; apêndice igual no `baseline.sql`.
+
+-- A OPÇÃO É DA CONEXÃO, NÃO DA ORGANIZAÇÃO (#6779).
+--
+-- A opção análoga que já existia (`organizations.settings.prospeccao.nao_pausar_antes_da_primeira_resposta`,
+-- #5179) exige que a conversa tenha nascido de campanha de prospecção do CRM
+-- (`metadata.prospecting_campaign_id`) e por isso não alcança a prospecção
+-- externa feita no Instagram/WhatsApp pelo Zernio. Aqui não há campanha do CRM:
+-- a intenção é declarada na CONEXÃO (`channel_sessions.metadata`) e vale só
+-- enquanto o contato ainda não respondeu (`conversations.last_inbound_at` nulo).
+--
+-- A chave nasce ausente e ausência é DESLIGADA (o comportamento de hoje: a
+-- resposta manual pausa a IA por `manual_reply_silence_minutes`). Só o booleano
+-- `true` liga (`lib/channels/pausa-antes-da-primeira-resposta.ts`).
+--
+-- Escrita atômica pelo mesmo motivo da 0545: uma leitura-modificação-escrita no
+-- app perderia corrida contra o toggle de `disabled` (ou contra o acesso da IA)
+-- e apagaria a chave da outra gravação.
+
+create or replace function public.fn_definir_pausa_antes_da_primeira_resposta(
+  p_org uuid,
+  p_canal uuid,
+  p_ligado boolean
+)
+returns integer
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  v_linhas integer;
+begin
+  if p_ligado is null then
+    raise exception 'estado da opção inválido' using errcode = '22023';
+  end if;
+
+  update public.channel_sessions
+     set metadata = jsonb_set(
+       coalesce(metadata, '{}'::jsonb),
+       '{nao_pausar_antes_da_primeira_resposta}',
+       to_jsonb(p_ligado),
+       true
+     )
+   where organization_id = p_org
+     and id = p_canal
+     and archived_at is null;
+
+  get diagnostics v_linhas = row_count;
+  return v_linhas;
+end;
+$$;
+
+revoke execute on function public.fn_definir_pausa_antes_da_primeira_resposta(uuid, uuid, boolean)
+  from public, anon, authenticated;
+grant execute on function public.fn_definir_pausa_antes_da_primeira_resposta(uuid, uuid, boolean)
+  to service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- a escrita pela sessão segue o papel, como nas rotas (migration 9788) ----
+-- Espelho de supabase/migrations/20261222100000_9788_escrita_pela_sessao_pede_agent.sql.
+-- A regra é a que as rotas já seguem: quem é `viewer` só lê. A escrita da sessão em
+-- mensagens, contatos, demandas, propostas de dado, retomadas, pontuação, risco e
+-- modelos de mensagem pede `agent` ou acima, na própria organização. As policies
+-- permissivas não mudam de nome nem de texto: o piso vem em policies restritivas por
+-- comando, no molde das `support_write_*`, e por isso a leitura não paga a regra de
+-- escrita e a reaplicação do baseline nunca passa por um estado sem o piso.
+--
+-- O servidor (service role e funções `security definer`) não passa por aqui: as
+-- policies são `to authenticated` e o gatilho olha o papel que executa o comando.
+do $piso$
+declare
+  v_tabela text;
+begin
+  foreach v_tabela in array array[
+    'contacts', 'contact_field_proposals', 'crm_lead_reactivations', 'demandas',
+    'demanda_conversas', 'crm_lead_scores', 'crm_lead_risk_states', 'meta_templates'
+  ] loop
+    execute format('drop policy if exists papel_minimo_insert on public.%I', v_tabela);
+    execute format('create policy papel_minimo_insert on public.%I as restrictive for insert to authenticated with check (public.fn_role_at_least(organization_id, ''agent'') or (select public.fn_is_platform_admin_full()))', v_tabela);
+    execute format('drop policy if exists papel_minimo_update on public.%I', v_tabela);
+    execute format('create policy papel_minimo_update on public.%I as restrictive for update to authenticated using (public.fn_role_at_least(organization_id, ''agent'') or (select public.fn_is_platform_admin_full())) with check (public.fn_role_at_least(organization_id, ''agent'') or (select public.fn_is_platform_admin_full()))', v_tabela);
+    execute format('drop policy if exists papel_minimo_delete on public.%I', v_tabela);
+    execute format('create policy papel_minimo_delete on public.%I as restrictive for delete to authenticated using (public.fn_role_at_least(organization_id, ''agent'') or (select public.fn_is_platform_admin_full()))', v_tabela);
+  end loop;
+
+  -- `messages`: além do papel, a mensagem que a sessão cria é de SAÍDA e de quem está
+  -- logado. Recebida, automática, de IA ou em nome de outra pessoa nasce no servidor,
+  -- e o endereço da mídia também (`sendMessageHandler` confere antes de gravar).
+  drop policy if exists papel_minimo_insert on public.messages;
+  create policy papel_minimo_insert on public.messages
+    as restrictive for insert to authenticated
+    with check (
+      (public.fn_role_at_least(organization_id, 'agent')
+        or (select public.fn_is_platform_admin_full()))
+      and direction = 'outbound'
+      and sent_via in ('user', 'crm')
+      and sent_by_user_id = (select auth.uid())
+      and sent_on_behalf_of_user_id is null
+      and media_url is null
+      and media_storage_path is null
+    );
+  drop policy if exists papel_minimo_update on public.messages;
+  create policy papel_minimo_update on public.messages
+    as restrictive for update to authenticated
+    using (
+      public.fn_role_at_least(organization_id, 'agent')
+        or (select public.fn_is_platform_admin_full())
+    ) with check (
+      public.fn_role_at_least(organization_id, 'agent')
+        or (select public.fn_is_platform_admin_full())
+    );
+  drop policy if exists papel_minimo_delete on public.messages;
+  create policy papel_minimo_delete on public.messages
+    as restrictive for delete to authenticated
+    using (
+      public.fn_role_at_least(organization_id, 'agent')
+        or (select public.fn_is_platform_admin_full())
+    );
+end
+$piso$;
+
+-- O que a sessão pode MUDAR numa mensagem que já existe. A RLS decide a linha; aqui se
+-- decide a coluna, por lista do que PODE: coluna fora dela é do servidor, inclusive a
+-- que for criada depois. As réguas são as das rotas:
+--   · texto, edição e apagamento: só quem escreveu (`messages/[id]`);
+--   · situação do envio: quem escreveu, ou `manager` acima, e só no que uma pessoa
+--     escreveu (`messages/[id]/retry`);
+--   · metadados: quem escreveu; `manager` acima no que uma pessoa escreveu e, nas
+--     demais, só a marca de ocultar (`messages/[id]/hide`).
+create or replace function public.fn_messages_sessao_so_altera_o_que_e_seu()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_editaveis constant text[] := array[
+    'body', 'edited_at', 'revoked_at',
+    'status', 'external_id', 'sent_at', 'ack', 'error_code', 'error_message',
+    'template_name', 'template_language',
+    'metadata', 'updated_at'
+  ];
+  v_ocultar constant text[] := array['crm_hidden_at', 'crm_hidden_by'];
+  v_de_pessoa boolean := old.direction = 'outbound' and old.sent_via in ('user', 'crm');
+  v_propria boolean := coalesce(v_de_pessoa and old.sent_by_user_id = auth.uid(), false);
+  v_manager boolean;
+begin
+  if to_jsonb(old) - v_editaveis is distinct from to_jsonb(new) - v_editaveis then
+    raise exception 'messages_coluna_so_do_servidor' using errcode = '42501';
+  end if;
+
+  if v_propria or public.fn_is_platform_admin_full() then
+    return new;
+  end if;
+
+  if (old.body, old.edited_at, old.revoked_at)
+     is distinct from (new.body, new.edited_at, new.revoked_at) then
+    raise exception 'messages_texto_so_de_quem_escreveu' using errcode = '42501';
+  end if;
+
+  v_manager := public.fn_role_at_least(old.organization_id, 'manager');
+
+  if (old.status, old.external_id, old.sent_at, old.ack, old.error_code, old.error_message,
+      old.template_name, old.template_language)
+     is distinct from
+     (new.status, new.external_id, new.sent_at, new.ack, new.error_code, new.error_message,
+      new.template_name, new.template_language)
+     and not (v_de_pessoa and v_manager) then
+    raise exception 'messages_envio_so_de_quem_escreveu' using errcode = '42501';
+  end if;
+
+  if old.metadata is distinct from new.metadata
+     and not (v_manager
+       and (v_de_pessoa or old.metadata - v_ocultar is not distinct from new.metadata - v_ocultar)) then
+    raise exception 'messages_metadados_so_de_quem_escreveu' using errcode = '42501';
+  end if;
+
+  return new;
+end $$;
+revoke execute on function public.fn_messages_sessao_so_altera_o_que_e_seu() from public, anon, authenticated, service_role;
+
+-- A `when` mantém o caminho do servidor (ingestão, motor, workers) sem custo.
+drop trigger if exists trg_messages_sessao_so_altera_o_que_e_seu on public.messages;
+create trigger trg_messages_sessao_so_altera_o_que_e_seu
+  before update on public.messages
+  for each row
+  when (current_user in ('authenticated', 'anon'))
+  execute function public.fn_messages_sessao_so_altera_o_que_e_seu();
+
+-- ---- limite de tentativas no serviço de login (migration 9791) ----
+-- Espelho EXATO de `supabase/migrations/20261222233000_9791_limite_de_tentativas_no_servico_de_login.sql`.
+-- Antes da VARREDURA anon (cria função); idempotente.
+-- manifest: O serviço de login conta as tentativas de senha e de segundo fator por conta, com a mesma régua de `lib/auth/rate-limit.ts`: tabela `auth_tentativas` (só o servidor lê e apaga) e `fn_limite_de_tentativas_do_auth(jsonb)`, a função dos ganchos de tentativa de senha e de MFA do GoTrue, executável só por `supabase_auth_admin`. Sozinha, a migration não muda o login: quem liga os ganchos é o kit (servidor único), depois de conferir que a função está no banco.
+--
+-- A RÉGUA (a de `lib/auth/rate-limit.ts`; mudou lá, muda aqui):
+--   senha: 5 falhas no dia UTC = 5 min; da 10ª em diante = 30 min a cada falha.
+--   segundo fator: 1 min a cada 3 falhas; 15 no dia = até a meia-noite UTC.
+--
+-- O EQUILÍBRIO: o bloqueio de senha tem sempre fim curto, a tentativa feita
+-- durante ele não conta nem o renova, quem já está conectado continua conectado
+-- e a troca de senha pelo e-mail apaga a contagem na hora. O do segundo fator só
+-- é alcançado por quem já passou da senha, e o código de recuperação o apaga.
+
+create table if not exists public.auth_tentativas (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  tipo text not null check (tipo in ('senha', 'mfa')),
+  dia date not null,
+  falhas integer not null default 0,
+  bloqueado_ate timestamptz,
+  primary key (user_id, tipo)
+);
+
+comment on table public.auth_tentativas is
+  'Falhas de senha e de segundo fator por conta no dia UTC, contadas pelo serviço de login. Da pessoa, não do tenant: RLS ligada sem policy; escrita só por fn_limite_de_tentativas_do_auth, apagada pelo servidor quando a senha é trocada ou o fator é removido.';
+
+alter table public.auth_tentativas enable row level security;
+revoke all on table public.auth_tentativas from public, anon, authenticated;
+grant select, insert, update, delete on table public.auth_tentativas to service_role;
+
+-- Contrato dos ganchos (GoTrue v2.196.0): entra {user_id, valid, factor_id?} —
+-- `factor_id` só vem no de MFA —, sai {decision}. A função roda numa transação
+-- própria do GoTrue, que é confirmada também na recusa.
+create or replace function public.fn_limite_de_tentativas_do_auth(event jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_mfa boolean := event ? 'factor_id';
+  v_hoje date := (now() at time zone 'utc')::date;
+  v_linha public.auth_tentativas;
+  v_falhas integer;
+begin
+  -- O upsert trava a linha da conta: tentativas simultâneas entram em fila e
+  -- cada uma lê o que a anterior gravou.
+  insert into public.auth_tentativas as t (user_id, tipo, dia)
+  values ((event->>'user_id')::uuid, case when v_mfa then 'mfa' else 'senha' end, v_hoje)
+  on conflict (user_id, tipo) do update
+    set falhas = case when t.dia >= excluded.dia then t.falhas else 0 end,
+        dia = greatest(t.dia, excluded.dia)
+  returning * into v_linha;
+
+  if v_linha.bloqueado_ate > now() then
+    if v_mfa then
+      -- `error`, e não `decision: reject`: a recusa por decisão encerra todas as
+      -- sessões da pessoa, em todos os aparelhos.
+      return jsonb_build_object('error', jsonb_build_object(
+        'http_code', 429, 'message', 'Muitas tentativas. Aguarde e tente de novo.'));
+    end if;
+    -- A mesma resposta de senha errada: o bloqueio não diz se a conta existe.
+    return jsonb_build_object('decision', 'reject', 'message', 'Invalid login credentials');
+  end if;
+
+  if not coalesce((event->>'valid')::boolean, false) then
+    v_falhas := v_linha.falhas + 1;
+    update public.auth_tentativas
+       set falhas = v_falhas,
+           bloqueado_ate = case
+             when v_mfa and v_falhas >= 15 then (v_linha.dia + 1)::timestamp at time zone 'utc'
+             when v_mfa and v_falhas % 3 = 0 then now() + interval '1 minute'
+             when not v_mfa and v_falhas >= 10 then now() + interval '30 minutes'
+             when not v_mfa and v_falhas >= 5 then now() + interval '5 minutes'
+           end
+     where user_id = v_linha.user_id and tipo = v_linha.tipo;
+  end if;
+
+  return jsonb_build_object('decision', 'continue');
+end;
+$$;
+
+revoke execute on function public.fn_limite_de_tentativas_do_auth(jsonb)
+  from public, anon, authenticated, service_role;
+
+-- O papel do GoTrue só existe onde há Supabase Auth.
+do $$
+begin
+  if to_regrole('supabase_auth_admin') is not null then
+    grant usage on schema public to supabase_auth_admin;
+    grant execute on function public.fn_limite_de_tentativas_do_auth(jsonb) to supabase_auth_admin;
+  end if;
+end $$;
+
+notify pgrst, 'reload schema';
+
 -- ---- VARREDURA anon: função nova nasce exposta em quem ATUALIZA (migration 0116) ----
 --
 -- ⚠️ DE PROPÓSITO, NENHUMA FUNÇÃO É CRIADA DEPOIS DESTE BLOCO. Apêndice que cria
@@ -101756,13 +102685,13 @@ begin
     drop constraint if exists external_db_connections_last_test_aviso_valido;
   alter table public.external_db_connections
     add constraint external_db_connections_db_type_valido
-      check (db_type in ('postgres', 'mysql')),
+      check (db_type in ('postgres', 'mysql', 'oracle')),
     add constraint external_db_connections_last_test_aviso_valido
       check (last_test_aviso is null or char_length(last_test_aviso) <= 500);
 end $$;
 
 comment on column public.external_db_connections.db_type is
-  'Motor do banco externo: postgres | mysql. Imutável depois de criada (trocar de motor = apagar e criar). Vocabulário espelhado em TipoBanco (lib/external-db/types.ts).';
+  'Motor do banco externo: postgres | mysql | oracle. Imutável depois de criada (trocar de motor = apagar e criar). Vocabulário espelhado em TipoBanco (lib/external-db/types.ts).';
 comment on column public.external_db_connections.last_test_aviso is
   'Aviso (não erro) do último teste bem-sucedido, por exemplo privilégio de escrita no usuário do MySQL. Nulo = nada a avisar.';
 
@@ -106593,3 +107522,94 @@ begin
   revoke select on public.catalog_products from authenticated;
   execute format('grant select (%s) on public.catalog_products to authenticated', colunas);
 end $$;
+
+-- ---- configuração do agente escrita só pelo servidor (migration 9790) ----
+-- Espelho de supabase/migrations/20261222100200_9790_configuracao_do_agente_escrita_so_do_servidor.sql.
+-- A função `fn_proteger_tabelas_de_organizacao()` e a policy `webhook_sources_select` são
+-- definidas uma vez, no lugar delas acima. No FIM do arquivo de propósito: a lista de
+-- colunas sai do catálogo, e colunas de `channel_sessions` nascem em blocos acima.
+-- A sessão lê; quem escreve é o servidor. A lista é a das tabelas que
+-- `fn_proteger_tabelas_de_organizacao()` protege, mais `ai_agent_runs` e
+-- `knowledge_searches`, da mesma classe: configuração do agente, memória, estado do
+-- negócio para o motor, filas, medição e avisos. As rotas conferem o papel e gravam
+-- pelo cliente de serviço. A policy `_all` fica e decide a leitura.
+do $so_o_servidor_escreve$
+declare
+  v_tabela text;
+begin
+  foreach v_tabela in array array[
+    'agent_inbox_items', 'ai_agent_runs', 'before_send_traces', 'channel_knobs',
+    'channel_session_health', 'cron_jobs', 'disclosure_template_pointers',
+    'disclosure_template_versions', 'flywheel_distiller_proposals',
+    'flywheel_judge_verdicts', 'judge_alignment_pool', 'knowledge_searches',
+    'lead_checkpoints', 'lead_notes', 'lead_state', 'lead_state_transitions', 'llm_calls',
+    'metrics', 'org_memory_entries', 'org_memory_pointers', 'org_memory_versions',
+    'outbound_copies', 'pacing_ledger', 'playbook_pointers', 'playbook_versions',
+    'promise_table_pointers', 'promise_table_versions', 'reentry_knob_pointers',
+    'reentry_knob_versions', 'reentry_template_pointers', 'reentry_template_versions',
+    'send_ledger', 'skill_activations', 'skill_pointers', 'skill_versions'
+  ] loop
+    execute format('revoke all on table public.%I from public, anon, authenticated', v_tabela);
+    execute format('grant select on table public.%I to authenticated', v_tabela);
+    execute format('grant select, insert, update, delete on table public.%I to service_role', v_tabela);
+  end loop;
+end
+$so_o_servidor_escreve$;
+
+-- Escrita pela sessão com o papel que a rota já pede: modelos de mensagem, `admin`;
+-- números de telefone, `manager`. Restritivas por comando, ao lado das `support_write_*`.
+do $papel_da_rota$
+declare
+  v_tabela text;
+  v_papel text;
+  v_regra text;
+begin
+  for v_tabela, v_papel in values ('meta_templates', 'admin'), ('phone_numbers', 'manager') loop
+    v_regra := format('(public.fn_role_at_least(organization_id, %L) or (select public.fn_is_platform_admin_full()))', v_papel);
+    execute format('drop policy if exists papel_da_rota_insert on public.%I', v_tabela);
+    execute format('create policy papel_da_rota_insert on public.%I as restrictive for insert to authenticated with check %s', v_tabela, v_regra);
+    execute format('drop policy if exists papel_da_rota_update on public.%I', v_tabela);
+    execute format('create policy papel_da_rota_update on public.%I as restrictive for update to authenticated using %s with check %s', v_tabela, v_regra, v_regra);
+    execute format('drop policy if exists papel_da_rota_delete on public.%I', v_tabela);
+    execute format('create policy papel_da_rota_delete on public.%I as restrictive for delete to authenticated using %s', v_tabela, v_regra);
+  end loop;
+end
+$papel_da_rota$;
+
+-- O arquivo de recebimentos guarda endereço, cabeçalhos e corpo de cada entrega: lê e
+-- escreve só o servidor. A tela dos recebimentos lê pela rota, que pede `manager`.
+revoke all on table public.webhook_events_log from public, anon, authenticated;
+
+-- Conexões e integrações: a sessão lê coluna a coluna, menos o endereço de recebimento e
+-- os segredos. Revogar só a coluna não basta enquanto houver SELECT na tabela, e o
+-- REVOKE da tabela leva junto os SELECT por coluna — por isso revoga e concede.
+--
+-- ⚠️ REGRA PARA QUEM VEM DEPOIS: coluna nova nestas tabelas leva, na mesma migration e no
+-- mesmo bloco do baseline, `grant select (<coluna>) on public.<tabela> to authenticated`.
+-- Segredo fica SEM o grant: termina em `_encrypted` ou entra na lista abaixo, porque
+-- este bloco roda a cada atualização e concede todo o resto.
+do $sem_endereco_nem_segredo$
+declare
+  v_tabela text;
+  v_colunas text;
+begin
+  foreach v_tabela in array array['channel_sessions', 'tenant_integrations'] loop
+    select string_agg(quote_ident(a.attname), ', ' order by a.attnum)
+      into v_colunas
+      from pg_attribute a
+     where a.attrelid = format('public.%I', v_tabela)::regclass
+       and a.attnum > 0
+       and not a.attisdropped
+       and a.attname !~ '_encrypted$'
+       and a.attname <> all (array['webhook_path_token', 'meta_webhook_override_uri']);
+    execute format('revoke all on table public.%I from public, anon', v_tabela);
+    execute format('revoke select, truncate, references, trigger on table public.%I from authenticated', v_tabela);
+    execute format('grant select (%s) on public.%I to authenticated', v_colunas, v_tabela);
+  end loop;
+end
+$sem_endereco_nem_segredo$;
+
+-- As travas do suporte acompanham o privilégio: tabela sem escrita da sessão não as leva.
+do $travas$ begin perform public.fn_aplicar_travas_de_suporte(); end $travas$;
+
+notify pgrst, 'reload schema';

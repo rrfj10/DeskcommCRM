@@ -2877,6 +2877,31 @@ export type Database = {
           },
         ];
       };
+      auth_tentativas: {
+        Row: {
+          bloqueado_ate: string | null;
+          dia: string;
+          falhas: number;
+          tipo: string;
+          user_id: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          bloqueado_ate?: string | null;
+          dia: string;
+          falhas?: number;
+          tipo: string;
+          user_id: string;
+        };
+        Update: {
+          bloqueado_ate?: string | null;
+          dia?: string;
+          falhas?: number;
+          tipo?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
       automation_rule_runs: {
         Row: {
           actions_result: NonNullable<Json>;
@@ -4830,6 +4855,7 @@ export type Database = {
           failure_code: string | null;
           failure_detail: string | null;
           id: string;
+          intervalo_max_segundos: number | null;
           intervalo_segundos: number | null;
           janela_fim_hora: number | null;
           janela_inicio_hora: number | null;
@@ -4879,6 +4905,7 @@ export type Database = {
           failure_code?: string | null;
           failure_detail?: string | null;
           id?: string;
+          intervalo_max_segundos?: number | null;
           intervalo_segundos?: number | null;
           janela_fim_hora?: number | null;
           janela_inicio_hora?: number | null;
@@ -4927,6 +4954,7 @@ export type Database = {
           failure_code?: string | null;
           failure_detail?: string | null;
           id?: string;
+          intervalo_max_segundos?: number | null;
           intervalo_segundos?: number | null;
           janela_fim_hora?: number | null;
           janela_inicio_hora?: number | null;
@@ -10162,6 +10190,8 @@ export type Database = {
           status: string;
           successful_rows: number;
           total_rows: number;
+          undone_at: string | null;
+          undone_by: string | null;
           updated_at: string;
         };
         ComputedFields: never;
@@ -10180,6 +10210,8 @@ export type Database = {
           status?: string;
           successful_rows?: number;
           total_rows?: number;
+          undone_at?: string | null;
+          undone_by?: string | null;
           updated_at?: string;
         };
         Update: {
@@ -10197,6 +10229,8 @@ export type Database = {
           status?: string;
           successful_rows?: number;
           total_rows?: number;
+          undone_at?: string | null;
+          undone_by?: string | null;
           updated_at?: string;
         };
         Relationships: [
@@ -11150,6 +11184,7 @@ export type Database = {
           due_at: string;
           emergency: boolean;
           error_message: string | null;
+          execucao_iniciada_em: string | null;
           export_claimed_at: string | null;
           external_customer_id: string | null;
           id: string;
@@ -11173,6 +11208,7 @@ export type Database = {
           due_at: string;
           emergency?: boolean;
           error_message?: string | null;
+          execucao_iniciada_em?: string | null;
           export_claimed_at?: string | null;
           external_customer_id?: string | null;
           id?: string;
@@ -11195,6 +11231,7 @@ export type Database = {
           due_at?: string;
           emergency?: boolean;
           error_message?: string | null;
+          execucao_iniciada_em?: string | null;
           export_claimed_at?: string | null;
           external_customer_id?: string | null;
           id?: string;
@@ -12504,6 +12541,7 @@ export type Database = {
       };
       organization_extensions: {
         Row: {
+          accepted_permissions: string[];
           configuration: NonNullable<Json>;
           deactivated_by_removal_at: string | null;
           enabled: boolean;
@@ -12515,6 +12553,7 @@ export type Database = {
         };
         ComputedFields: never;
         Insert: {
+          accepted_permissions?: string[];
           configuration: NonNullable<Json>;
           deactivated_by_removal_at?: string | null;
           enabled: boolean;
@@ -12525,6 +12564,7 @@ export type Database = {
           updated_by?: string | null;
         };
         Update: {
+          accepted_permissions?: string[];
           configuration?: NonNullable<Json>;
           deactivated_by_removal_at?: string | null;
           enabled?: boolean;
@@ -16022,6 +16062,14 @@ export type Database = {
       };
     };
     Functions: {
+      fn_importacao_desfazer: {
+        Args: { p_apagar: boolean; p_ator: string | null; p_lote: string; p_org: string };
+        Returns: Json;
+      };
+      fn_importacao_uso_por_fk: {
+        Args: { p_alvo: unknown; p_excluir: string[]; p_ref: string };
+        Returns: string;
+      };
       fn_criar_lead_com_anexos: {
         Args: { p_anexos: Json; p_linha: Json; p_org: string };
         Returns: Json;
@@ -16193,6 +16241,9 @@ export type Database = {
       fn_agenda_ocupacao_google_do_dono: {
         Args: { p_ate: string; p_de: string; p_org: string; p_owner: string };
         Returns: {
+          connection_id: string;
+          connection_last_sync_at: string | null;
+          connection_provider: string;
           connection_status: string;
           ends_at: string;
           starts_at: string;
@@ -16942,6 +16993,7 @@ export type Database = {
       };
       fn_extensions_configure: {
         Args: {
+          p_accepted_permissions?: Json;
           p_actor: string;
           p_configuration: Json;
           p_enabled: boolean;
@@ -17168,6 +17220,7 @@ export type Database = {
       };
       fn_lgpd_redigir_tool_calls: { Args: { p_tool_calls: Json }; Returns: Json };
       fn_lgpd_rotulo_anonimizado: { Args: { p_contact_id: string }; Returns: string };
+      fn_limite_de_tentativas_do_auth: { Args: { event: Json }; Returns: Json };
       fn_limite_do_plano: { Args: { p_org: string; p_recurso: string }; Returns: number };
       fn_log_event: {
         Args: { p_event_type: string; p_organization_id: string; p_payload?: Json };
