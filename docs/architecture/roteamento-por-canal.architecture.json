@@ -126,6 +126,27 @@
       "col": 1,
       "type": "service",
       "label": "Assinatura + conta/rede + Inbox existente"
+    },
+    {
+      "id": "fila-routing",
+      "lane": "db",
+      "col": 2,
+      "type": "database",
+      "label": "event_log: pedidos vivos e despertar por mudança"
+    },
+    {
+      "id": "passada-routing",
+      "lane": "app",
+      "col": 1,
+      "type": "service",
+      "label": "Cron: trava de sessão, orçamento e fila justa"
+    },
+    {
+      "id": "contexto-routing",
+      "lane": "app",
+      "col": 3,
+      "type": "service",
+      "label": "Fotografia do pedido por tenant e decisão de espera"
     }
   ],
   "edges": [
@@ -218,6 +239,36 @@
       "from": "notice",
       "to": "social-connections",
       "label": "Falha de conexão pede correção"
+    },
+    {
+      "from": "fila-routing",
+      "to": "passada-routing",
+      "label": "Seleção vencida, recente e antiga"
+    },
+    {
+      "from": "passada-routing",
+      "to": "contexto-routing",
+      "label": "Claim cercado; leitura fresca"
+    },
+    {
+      "from": "contexto-routing",
+      "to": "loader",
+      "label": "Distribuição elegível"
+    },
+    {
+      "from": "contexto-routing",
+      "to": "fila-routing",
+      "label": "Espera de retomada/qualificação ou pedido tocado"
+    },
+    {
+      "from": "policy",
+      "to": "fila-routing",
+      "label": "Mudança desperta pedido existente"
+    },
+    {
+      "from": "claim",
+      "to": "fila-routing",
+      "label": "Fechamento cercado e recibo da atribuição"
     }
   ]
 }

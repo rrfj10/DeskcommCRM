@@ -68,7 +68,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       lead_id: leadId,
     } = parsed.data;
     const colunas =
-      "id, lead_id, titulo, status, total_cents, moeda, numero, ano, versao, valid_until, created_at, drafted_by_agent_id";
+      "id, lead_id, titulo, status, total_cents, pricing_status, moeda, numero, ano, versao, valid_until, created_at, drafted_by_agent_id";
     const base = (contar: boolean) => {
       let query = supabase
         .from("crm_proposals")

@@ -17589,6 +17589,14 @@ export type Database = {
         Returns: string;
       };
       fn_role_at_least: { Args: { p_min: string; p_org: string }; Returns: boolean };
+      fn_routing_acordar_pedidos_existentes: {
+        Args: { p_conversation?: string; p_org: string };
+        Returns: undefined;
+      };
+      fn_routing_contexto_do_evento: {
+        Args: { p_conversation: string; p_org: string };
+        Returns: Json;
+      };
       fn_routing_unassigned_notice: {
         Args: { p_conversation: string; p_org: string; p_reason: string };
         Returns: undefined;

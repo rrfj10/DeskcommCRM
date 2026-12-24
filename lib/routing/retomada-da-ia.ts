@@ -84,6 +84,10 @@ export interface EntradaDaRetomada {
   /** A IA está no ar para este número e livre para atender (`lerQualificacaoDaIA`). */
   iaAtendendo: boolean;
   agora: Date;
+  /** Perfil adaptativo só depois de validar as portas de despertar. */
+  atividadeEm?: readonly (string | null | undefined)[];
+  adaptativo?: boolean;
+  perfilMinutos?: PerfilDaRetomada;
 }
 
 /**
@@ -94,5 +98,31 @@ export function esperaPelaRetomada(e: EntradaDaRetomada): string | null {
   if (!lerMarcaDeRetomada(e.metadata)) return null;
   if (e.lastHandoffAt !== null) return null;
   if (!e.iaAtendendo) return null;
-  return new Date(e.agora.getTime() + INTERVALO_DA_RETOMADA_MS).toISOString();
+  const intervalo = e.adaptativo
+    ? intervaloDaRetomada(e.agora, e.atividadeEm ?? [], e.perfilMinutos)
+    : INTERVALO_DA_RETOMADA_MS;
+  return new Date(e.agora.getTime() + intervalo).toISOString();
+}
+
+export type PerfilDaRetomada = readonly [number, number, number, number, number, number];
+export const PERFIL_DA_RETOMADA: PerfilDaRetomada = [5, 15, 30, 60, 180, 360];
+
+/** Usa a atividade válida mais recente, inclusive o nascimento e a devolução.
+ * Sem relógio confiável, conserva o piso de cinco minutos. */
+export function intervaloDaRetomada(
+  agora: Date,
+  atividade: readonly (string | null | undefined)[],
+  perfil: PerfilDaRetomada = PERFIL_DA_RETOMADA,
+): number {
+  const instantes = atividade.map((v) => (v ? Date.parse(v) : NaN)).filter(Number.isFinite);
+  if (!instantes.length) return INTERVALO_DA_RETOMADA_MS;
+  const horas = (agora.getTime() - Math.max(...instantes)) / 3_600_000;
+  const faixa =
+    horas <= 1 ? 0 : horas <= 6 ? 1 : horas <= 24 ? 2 : horas <= 72 ? 3 : horas <= 168 ? 4 : 5;
+  const escolhido = perfil[faixa];
+  const minutos =
+    Number.isFinite(escolhido) && escolhido >= 5 && escolhido <= 360
+      ? escolhido
+      : PERFIL_DA_RETOMADA[faixa];
+  return minutos * 60_000;
 }

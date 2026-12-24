@@ -193,6 +193,12 @@ const schema = z.object({
   // Postgres direto do Supabase (Settings → Database) — só as rotas de skills
   // instaláveis (import/install) usam `pg` cru (mesmo pool do agent-engine).
   SUPABASE_DB_URL: required("SUPABASE_DB_URL"),
+  // Recursos do worker de roteamento. Perfil adaptativo e fotografia SQL são
+  // habilitados em homologação depois de aplicar e validar o baseline.
+  ROUTING_ADAPTIVE_RETRY_ENABLED: z.enum(["true", "false"]).optional().default("false"),
+  ROUTING_FAST_CONTEXT_ENABLED: z.enum(["true", "false"]).optional().default("false"),
+  ROUTING_BATCH_SIZE: z.coerce.number().int().min(1).max(500).optional().default(100),
+  ROUTING_TIME_BUDGET_MS: z.coerce.number().int().min(1000).max(20000).optional().default(18000),
   /**
    * A conexão de DDL do KIT (install.sh/update.sh/backup.sh), não do app.
    * O `docker-compose.prod.yml` entrega o `.env` inteiro ao app, ao worker e

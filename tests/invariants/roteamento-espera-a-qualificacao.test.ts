@@ -486,7 +486,7 @@ describe("#6020 — um pedido que chega DURANTE o processamento", () => {
     expect((await rodarWorker()).outcomes.assigned).toBe(0);
 
     // A mensagem chega logo depois do aviso, antes do fechamento.
-    const meio = await rodarWorkerComPedidoNoMeio(61 * MINUTO, (t, d) => t === "agent_inbox_items" && d?.kind === "routing_ia_wait_expired");
+    const meio = await rodarWorkerComPedidoNoMeio(61 * MINUTO, (t, d) => t === "agent_inbox_items" && d?.kind === "routing_ia_wait_expired" && d?.ref_id === conv);
     expect(meio.injetou, JSON.stringify(meio.result)).toBe(true);
     expect(meio.statusNoMomento).toBe("processing");
     expect(await avisosDoPrazo()).toHaveLength(1);

@@ -26,10 +26,21 @@ import {
   type RegraDoNumero,
 } from "@/lib/routing/decide";
 import { motivoParaNaoRotear, type MotivoDoCaso } from "@/lib/routing/caso-da-conversa";
-import { lerEsperaPelaIA, lerQualificacaoDaIA, prazoDaEspera } from "@/lib/routing/qualificacao-da-ia";
-import { esperaPelaRetomada, lerMarcaDeRetomada } from "@/lib/routing/retomada-da-ia";
-import { loadEligibleAttendants, InvalidRoutingChannel, InvalidRoutingSector } from "@/lib/routing/eligibles";
+import {
+  lerEsperaPelaIA,
+  lerQualificacaoDaIA,
+  prazoDaEspera,
+  qualificarComContexto,
+} from "@/lib/routing/qualificacao-da-ia";
+import { esperaPelaRetomada, lerMarcaDeRetomada, type PerfilDaRetomada } from "@/lib/routing/retomada-da-ia";
+import {
+  loadEligibleAttendants,
+  InvalidRoutingChannel,
+  InvalidRoutingSector,
+} from "@/lib/routing/eligibles";
 import { routingConfigSchema } from "@/lib/schemas/routing";
+import { carregarContextoDoEvento } from "./contexto-do-evento";
+import { pegarTravaDoRoteamento, type TravaDaPassada } from "./trava-da-passada";
 
 export const ROUTING_WORKER_KEY = "worker.routing.v1";
 export const ROUTING_EVENT_TYPE = "conversation.routing_requested";
@@ -61,13 +72,29 @@ export type RoutingOutcome =
    * consumido — ficou guardado até o prazo máximo, ou até a passagem para humano.
    */
   | "waiting_ia_qualificando"
+  | "waiting_ia_retomada"
   | "assign_lost_race"
   | "error";
 
 export interface RoutingSummary {
   batch_size: number;
-  outcomes: Record<RoutingOutcome, number>;
+  outcomes: Record<Exclude<RoutingOutcome, "waiting_ia_retomada">, number>;
   errors: string[];
+  metrics: {
+    duration_ms: number;
+    processed: number;
+    waiting_ia_retomada: number;
+    waiting_ia_qualificando: number;
+    skipped_concurrent_execution: number;
+    lock_unavailable: boolean;
+    time_budget_exhausted: boolean;
+    recovered: number;
+    context_reads: number;
+    qualification_reused: number;
+    database_calls: number;
+    queue_depth_lower_bound: number;
+    oldest_sampled_age_ms: number | null;
+  };
 }
 
 /**
@@ -82,6 +109,7 @@ interface EventoDaFila {
   organization_id: string;
   consumed_by: string[];
   attempts: number;
+  created_at?: string;
 }
 
 interface EventRow extends EventoDaFila {
@@ -92,7 +120,7 @@ interface EventRow extends EventoDaFila {
   ficha_do_claim?: string;
 }
 
-const EMPTY_OUTCOMES = (): Record<RoutingOutcome, number> => ({
+const EMPTY_OUTCOMES = (): RoutingSummary["outcomes"] => ({
   assigned: 0,
   skipped_manual: 0,
   skipped_already_assigned: 0,
@@ -115,14 +143,139 @@ export interface RoutingWorkerOptions {
   batchSize?: number;
   /** Relógio injetável (testes) — usado na elegibilidade (horário) e no backoff. */
   now?: Date;
+  timeBudgetMs?: number;
+  adaptiveRetry?: boolean;
+  adaptiveProfileMinutes?: PerfilDaRetomada;
+  fastContext?: boolean;
+  /** Injeta a trava somente nos testes com banco descartável. */
+  lock?: () => Promise<TravaDaPassada>;
+}
+
+function numeroLimitado(
+  valor: number | string | undefined,
+  padrao: number,
+  piso: number,
+  teto: number,
+): number {
+  const n = Number(valor ?? padrao);
+  return Number.isFinite(n) ? Math.min(teto, Math.max(piso, Math.floor(n))) : padrao;
 }
 
 export async function runRoutingWorker(opts: RoutingWorkerOptions = {}): Promise<RoutingSummary> {
-  const admin = createAdminClient();
-  const now = opts.now ?? new Date();
-  const batchSize = Math.min(Math.max(opts.batchSize ?? DEFAULT_BATCH_SIZE, 1), 500);
-  const summary: RoutingSummary = { batch_size: 0, outcomes: EMPTY_OUTCOMES(), errors: [] };
+  const inicio = performance.now();
+  const summary: RoutingSummary = {
+    batch_size: 0,
+    outcomes: EMPTY_OUTCOMES(),
+    errors: [],
+    metrics: {
+      duration_ms: 0,
+      processed: 0,
+      waiting_ia_retomada: 0,
+      waiting_ia_qualificando: 0,
+      skipped_concurrent_execution: 0,
+      lock_unavailable: false,
+      time_budget_exhausted: false,
+      recovered: 0,
+      context_reads: 0,
+      qualification_reused: 0,
+      database_calls: 0,
+      queue_depth_lower_bound: 0,
+      oldest_sampled_age_ms: null,
+    },
+  };
+  const trava = await (opts.lock ?? pegarTravaDoRoteamento)();
+  try {
+    if (trava.estado === "ocupada") {
+      summary.metrics.skipped_concurrent_execution = 1;
+      logger.info("[routing-worker] outra passada em execução");
+    } else {
+      // A trava só evita trabalho repetido; quem impede atribuição dupla é o
+      // claim por evento e a RPC de atribuição. Sem conexão direta ao banco a
+      // distribuição segue por eles, em vez de parar para todas as empresas.
+      summary.metrics.lock_unavailable = trava.estado === "indisponivel";
+      const budget = numeroLimitado(
+        opts.timeBudgetMs ?? process.env.ROUTING_TIME_BUDGET_MS,
+        18_000,
+        1,
+        20_000,
+      );
+      const podeContinuar = () => {
+        if (!trava.viva()) {
+          if (!summary.errors.includes("routing_lock_lost"))
+            summary.errors.push("routing_lock_lost");
+          return false;
+        }
+        if (performance.now() - inicio < budget) return true;
+        summary.metrics.time_budget_exhausted = true;
+        return false;
+      };
+      // A janela extra serve para fechar o claim em curso. Se uma requisição
+      // ficar presa, o fetch escopado aborta e o reaper recupera o claim.
+      const prazoRestante = Math.max(1, budget + 2000 - (performance.now() - inicio));
+      const signal = AbortSignal.timeout(Math.ceil(prazoRestante));
+      await drenarRouting(opts, summary, podeContinuar, signal);
+    }
+  } finally {
+    await trava.liberar();
+    summary.metrics.duration_ms = Math.round(performance.now() - inicio);
+  }
+  return summary;
+}
 
+/** Reserva vagas para pedidos antigos, recém-acordados e vencidos.
+ * Rotaciona a primeira vaga entre batidas, inclusive sob um orçamento de um claim. */
+export function intercalarFila<T extends { id: string }>(
+  antigos: T[],
+  recentes: T[],
+  limite: number,
+  vencidos: T[] = antigos,
+  fase = 0,
+): T[] {
+  const filas = [recentes, antigos, vencidos];
+  const posicoes = [0, 0, 0];
+  const resultado: T[] = [];
+  const vistos = new Set<string>();
+  while (resultado.length < limite) {
+    let encontrou = false;
+    for (let tentativa = 0; tentativa < filas.length; tentativa++) {
+      const i = (resultado.length + fase + tentativa) % filas.length;
+      const fila = filas[i]!;
+      while (posicoes[i]! < fila.length) {
+        const item = fila[posicoes[i]!]!;
+        posicoes[i] = posicoes[i]! + 1;
+        if (vistos.has(item.id)) continue;
+        vistos.add(item.id);
+        resultado.push(item);
+        encontrou = true;
+        break;
+      }
+      if (encontrou) break;
+    }
+    if (!encontrou) break;
+  }
+  return resultado;
+}
+
+async function drenarRouting(
+  opts: RoutingWorkerOptions,
+  summary: RoutingSummary,
+  podeContinuar: () => boolean,
+  signal: AbortSignal,
+): Promise<void> {
+  const admin = createAdminClient({
+    signal,
+    onRequest: () => {
+      summary.metrics.database_calls += 1;
+    },
+  });
+  const now = opts.now ?? new Date();
+  const batchSize = numeroLimitado(
+    opts.batchSize ?? process.env.ROUTING_BATCH_SIZE,
+    DEFAULT_BATCH_SIZE,
+    1,
+    500,
+  );
+  if (!podeContinuar()) return;
   // Recupera execução interrompida sem criar outro evento. O timestamp do
   // claim cerca o fechamento: um worker antigo não conclui a nova tentativa.
   const { data: abandoned, error: recoveryError } = await admin
@@ -131,20 +284,25 @@ export async function runRoutingWorker(opts: RoutingWorkerOptions = {}): Promise
     .eq("event_type", ROUTING_EVENT_TYPE)
     .eq("status", "processing")
     .lte("updated_at", new Date(now.getTime() - 300_000).toISOString())
-    .limit(batchSize);
+    .order("updated_at", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(Math.max(1, Math.floor(batchSize / 5)));
   if (recoveryError) {
     summary.errors.push("routing_recovery_failed");
-    return summary;
+    return;
   }
   for (const previous of abandoned ?? []) {
-    const { error } = await admin
+    if (!podeContinuar()) return;
+    const { data: recuperados, error } = await admin
       .from("event_log")
       .update({ status: "pending", next_attempt_at: now.toISOString() })
       .eq("organization_id", previous.organization_id)
       .eq("id", previous.id)
       .eq("status", "processing")
-      .eq("updated_at", previous.updated_at);
+      .eq("updated_at", previous.updated_at)
+      .select("id");
     if (error) summary.errors.push("routing_recovery_failed");
+    else summary.metrics.recovered += recuperados?.length ?? 0;
   }
   // ─── A VARREDURA NÃO LEVA O CORPO DO EVENTO (#3878, item 3) ────────────────
   //
@@ -153,51 +311,111 @@ export async function runRoutingWorker(opts: RoutingWorkerOptions = {}): Promise
   // ao `processEvent` — um por claim — e vem no `update ... select` do claim
   // (`claimEvent`), que já acontecia: uma linha por evento processado em vez de
   // 100 por tique, sem consulta a mais.
-  const { data: rawEvents, error: pullErr } = await admin
-    .from("event_log")
-    .select("id, organization_id, consumed_by, attempts")
-    .eq("event_type", ROUTING_EVENT_TYPE)
-    .eq("status", "pending")
-    .or(`next_attempt_at.is.null,next_attempt_at.lte.${now.toISOString()}`)
+  if (!podeContinuar()) return;
+  const consulta = () =>
+    admin
+      .from("event_log")
+      .select("id, organization_id, consumed_by, attempts, created_at")
+      .eq("event_type", ROUTING_EVENT_TYPE)
+      .eq("status", "pending")
+      .or(`next_attempt_at.is.null,next_attempt_at.lte.${now.toISOString()}`);
+  const antigos = await consulta()
     .order("created_at", { ascending: true })
+    .order("id", { ascending: true })
     .limit(batchSize);
-
-  if (pullErr) {
-    summary.errors.push(`event_log_pull_failed: ${pullErr.message}`);
-    return summary;
+  if (antigos.error) {
+    summary.errors.push("event_log_pull_failed");
+    return;
   }
-
-  const naFila = (rawEvents ?? []).filter(
-    (e) => !(Array.isArray(e.consumed_by) && e.consumed_by.includes(ROUTING_WORKER_KEY)),
-  ) as EventoDaFila[];
+  const filtrar = (rows: EventoDaFila[]) =>
+    rows.filter(
+      (e) => !(Array.isArray(e.consumed_by) && e.consumed_by.includes(ROUTING_WORKER_KEY)),
+    );
+  const filaAntiga = filtrar(antigos.data ?? []);
+  let amostra = filaAntiga;
+  let naFila = filaAntiga;
+  // Quando tudo cabe na rodada, a ordem original de chegada também preserva
+  // a distribuição de capacidade limitada. Só sob saturação reservamos vagas.
+  if ((antigos.data?.length ?? 0) >= batchSize && podeContinuar()) {
+    const [recentes, vencidos] = await Promise.all([
+      consulta()
+        .order("updated_at", { ascending: false })
+        .order("id", { ascending: true })
+        .limit(batchSize),
+      consulta()
+        .order("next_attempt_at", { ascending: true, nullsFirst: true })
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true })
+        .limit(batchSize),
+    ]);
+    if (recentes.error || vencidos.error) {
+      summary.errors.push("event_log_pull_failed");
+      return;
+    }
+    const filaRecente = filtrar(recentes.data ?? []);
+    const filaVencida = filtrar(vencidos.data ?? []);
+    amostra = [...filaAntiga, ...filaRecente, ...filaVencida];
+    const fase = Math.floor(now.getTime() / 60_000) % 3;
+    naFila = intercalarFila(filaAntiga, filaRecente, batchSize, filaVencida, fase);
+  }
+  summary.metrics.queue_depth_lower_bound = new Set(amostra.map((e) => e.id)).size;
+  const criacoes = amostra.map((e) => Date.parse(e.created_at ?? "")).filter(Number.isFinite);
+  summary.metrics.oldest_sampled_age_ms = criacoes.length
+    ? Math.max(0, now.getTime() - Math.min(...criacoes))
+    : null;
 
   for (const candidato of naFila) {
+    if (!podeContinuar()) break;
     // O claim devolve a linha COM o corpo; quem perde a corrida (outro worker
     // pegou) não custa um byte de `payload`/`metadata`.
-    const event = await claimEvent(candidato);
+    let event: EventRow | null;
+    try {
+      event = await claimEvent(admin, candidato, now);
+    } catch {
+      summary.errors.push("routing_claim_failed");
+      continue;
+    }
     if (!event) continue;
     summary.batch_size += 1;
     try {
-      const outcome = await processEvent(event, now);
-      summary.outcomes[outcome] += 1;
+      const outcome = await processEvent(
+        admin,
+        event,
+        opts.now ?? new Date(),
+        opts,
+        summary.metrics,
+      );
+      summary.outcomes[outcome === "waiting_ia_retomada" ? "waiting_ia_qualificando" : outcome] +=
+        1;
+      // Mantém o contador de espera histórico para consumidores existentes.
+      if (outcome === "waiting_ia_retomada") {
+        summary.metrics.waiting_ia_retomada += 1;
+      } else if (outcome === "waiting_ia_qualificando")
+        summary.metrics.waiting_ia_qualificando += 1;
     } catch (err) {
       summary.outcomes.error += 1;
-      const detail = err instanceof Error ? err.message : String(err);
-      summary.errors.push(`${event.id}:${detail}`);
+      const detail = err instanceof Error ? err.name : "unknown";
+      summary.errors.push("routing_process_failed");
       logger.error("[routing-worker] processEvent threw", {
         event_id: event.id,
         organization_id: event.organization_id,
         error: detail,
       });
-      await requeueEvent(event, now, event.attempts + 1, { error: detail.slice(0, 200) });
+      await requeueEvent(admin, event, now, event.attempts + 1, { error: detail.slice(0, 200) });
+      if (signal.aborted) summary.metrics.time_budget_exhausted = true;
+    } finally {
+      summary.metrics.processed += 1;
     }
   }
-
-  return summary;
 }
 
-async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome> {
-  const admin = createAdminClient();
+async function processEvent(
+  admin: SupabaseClient,
+  event: EventRow,
+  now: Date,
+  opts: RoutingWorkerOptions,
+  metrics: RoutingSummary["metrics"],
+): Promise<RoutingOutcome> {
   const payload = event.payload ?? {};
   const orgId = strOrNull(payload.organization_id) ?? event.organization_id;
   const conversationId = strOrNull(payload.conversation_id);
@@ -207,22 +425,28 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
     !z.string().uuid().safeParse(conversationId).success ||
     orgId !== event.organization_id
   ) {
-    await markDone(event, "skipped_invalid_payload");
+    await markDone(admin, event, "skipped_invalid_payload");
     return "skipped_invalid_payload";
   }
 
-  const { data: conv, error: convError } = await admin
-    .from("conversations")
-    .select(
-      "id, organization_id, contact_id, channel_session_id, assigned_to_user_id, status, metadata, last_inbound_at, sector_id, bot_silenced_until, last_handoff_at, active_ai_agent_id",
-    )
-    .eq("id", conversationId)
-    .eq("organization_id", orgId)
-    .maybeSingle();
+  const fast = opts.fastContext ?? process.env.ROUTING_FAST_CONTEXT_ENABLED === "true";
+  const contexto = fast ? await carregarContextoDoEvento(admin, orgId, conversationId) : undefined;
+  if (fast) metrics.context_reads += 1;
+  const { data: conv, error: convError } =
+    contexto !== undefined
+      ? { data: contexto?.conv ?? null, error: null }
+      : await admin
+          .from("conversations")
+          .select(
+            "id, organization_id, contact_id, channel_session_id, assigned_to_user_id, status, metadata, last_inbound_at, sector_id, bot_silenced_until, last_handoff_at, active_ai_agent_id, created_at, last_message_at, last_outbound_at, contato_trava_humano",
+          )
+          .eq("id", conversationId)
+          .eq("organization_id", orgId)
+          .maybeSingle();
 
   if (convError) throw new Error(convError.message);
   if (!conv || !["open", "pending", "claimed", "ai_handling"].includes(conv.status)) {
-    await markDone(event, "skipped_conv_missing");
+    await markDone(admin, event, "skipped_conv_missing");
     return "skipped_conv_missing";
   }
 
@@ -233,11 +457,9 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
   // organização e é decidido no MESMO ponto do filtro, que precisa dele na mão.
   // Antes havia uma leitura só, depois do filtro — e o filtro do fornecedor era
   // incondicional porque não tinha como perguntar nada.
-  const { data: org, error: orgError } = await admin
-    .from("organizations")
-    .select("settings")
-    .eq("id", orgId)
-    .maybeSingle();
+  const { data: org, error: orgError } = contexto
+    ? { data: { settings: contexto.settings }, error: null }
+    : await admin.from("organizations").select("settings").eq("id", orgId).maybeSingle();
   if (orgError) throw new Error(orgError.message);
   if (!org) throw new Error("routing_organization_missing");
   const settings = (org?.settings ?? {}) as { routing?: unknown };
@@ -253,17 +475,20 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
   // duas réguas: pessoal primeiro porque a dele é a mais forte (tira a conversa
   // da operação inteira); fornecedor depois, e só ele sai da DISTRIBUIÇÃO — a
   // conversa continua no Inbox, sem dono, como hoje.
-  const { data: contato } = await admin
-    .from("contacts")
-    .select("is_personal, contact_type")
-    .eq("id", conv.contact_id)
-    .eq("organization_id", orgId)
-    .maybeSingle();
-  const contatoDaConversa = contato as
-    | { is_personal?: boolean; contact_type?: string | null }
-    | null;
+  const { data: contato } = contexto
+    ? { data: contexto.contato }
+    : await admin
+        .from("contacts")
+        .select("is_personal, contact_type")
+        .eq("id", conv.contact_id)
+        .eq("organization_id", orgId)
+        .maybeSingle();
+  const contatoDaConversa = contato as {
+    is_personal?: boolean;
+    contact_type?: string | null;
+  } | null;
   if (contatoDaConversa?.is_personal === true) {
-    await markDone(event, "skipped_contato_pessoal");
+    await markDone(admin, event, "skipped_contato_pessoal");
     return "skipped_contato_pessoal";
   }
   // Fornecedor: `contact_type` nasce 'cliente' no banco (migration 0763), então
@@ -277,7 +502,7 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
   // distribuído como qualquer cliente. A régua fica no MESMO ponto do filtro —
   // não no meio dos candidatos —, e «pessoal» continua saindo antes dela.
   if (contatoDaConversa?.contact_type === "fornecedor" && !config.distribuir_contato_fornecedor) {
-    await markDone(event, "skipped_contato_fornecedor");
+    await markDone(admin, event, "skipped_contato_fornecedor");
     return "skipped_contato_fornecedor";
   }
 
@@ -286,16 +511,29 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
   // gastar query em quem já saiu) —, e antes de qualquer leitura de CANDIDATOS:
   // o caso barra a conversa ANTES de o rodízio montar a lista. A configuração já
   // foi lida acima, porque o filtro do fornecedor depende dela.
-  const motivoDoCaso = await motivoDoCasoParaRoteamento(admin, orgId, {
-    id: conversationId,
-    last_inbound_at: (conv as { last_inbound_at?: string | null }).last_inbound_at ?? null,
-  });
+  const motivoDoCaso = contexto
+    ? motivoParaNaoRotear(
+        contexto.caso
+          ? {
+              status: contexto.caso.status,
+              encerradoEm: contexto.caso.closed_at,
+              atualizadoEm: contexto.caso.updated_at,
+            }
+          : null,
+        conv.last_inbound_at,
+      )
+    : await motivoDoCasoParaRoteamento(admin, orgId, {
+        id: conversationId,
+        last_inbound_at: (conv as { last_inbound_at?: string | null }).last_inbound_at ?? null,
+      });
 
   // Regra POR NÚMERO (#2331): o canal pode ter modo próprio e um atendente de
   // destino padrão. Número sem regra (policy ausente ou colunas nulas) cai no
   // comportamento da organização — resolverRoteamentoPorNumero é pura e o
   // resultado é o mesmo que o worker já usava quando não havia coluna.
-  const regraDoNumero = await carregarRegraDoNumero(admin, orgId, conv.channel_session_id);
+  const regraDoNumero = contexto
+    ? contexto.regra
+    : await carregarRegraDoNumero(admin, orgId, conv.channel_session_id);
   const efetivo = resolverRoteamentoPorNumero(config, regraDoNumero);
 
   const alreadyAssigned = Boolean(conv.assigned_to_user_id);
@@ -319,8 +557,11 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
    * checagem, o claim recusaria (candidate_not_in_sector) e a conversa
    * ficaria girando em backoff para sempre.
    */
-  const viaDestinoPadrao = !alreadyAssigned && Boolean(efetivo.defaultAssigneeUserId)
-    && (!sectorId || await ehMembroDaFila(admin, orgId, sectorId, efetivo.defaultAssigneeUserId as string));
+  const viaDestinoPadrao =
+    !alreadyAssigned &&
+    Boolean(efetivo.defaultAssigneeUserId) &&
+    (!sectorId ||
+      (await ehMembroDaFila(admin, orgId, sectorId, efetivo.defaultAssigneeUserId as string)));
 
   // A IA AINDA ESTÁ QUALIFICANDO? (#3966) — só é perguntado quando o NÚMERO
   // ligou a opção (`ai_wait_minutes`, desligada de fábrica; doc 311). Com ela
@@ -333,6 +574,24 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
   // O PRAZO: a espera começa na primeira vez que este pedido é adiado e a marca
   // vai no `metadata` do evento. Venceu sem a IA passar a conversa ⇒ ela segue
   // para a distribuição logo abaixo e a Central avisa UMA vez.
+  const fatosDaIA = {
+    channel_session_id: conv.channel_session_id,
+    active_ai_agent_id: conv.active_ai_agent_id ?? null,
+    bot_silenced_until: conv.bot_silenced_until ?? null,
+    last_handoff_at: conv.last_handoff_at ?? null,
+    assigned_to_user_id: conv.assigned_to_user_id ?? null,
+  };
+  let qualificacao: Promise<boolean> | undefined;
+  const lerIA = () => {
+    if (qualificacao) {
+      metrics.qualification_reused += 1;
+      return qualificacao;
+    }
+    qualificacao = contexto
+      ? Promise.resolve(qualificarComContexto(fatosDaIA, now, contexto.agentes, contexto.versoes))
+      : lerQualificacaoDaIA(admin, orgId, fatosDaIA, now);
+    return qualificacao;
+  };
   let esperaPelaIAAte: string | null = null;
   const minutosDeEspera = regraDoNumero?.ai_wait_minutes ?? null;
   if (
@@ -342,22 +601,17 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
     !viaDestinoPadrao &&
     (efetivo.mode === "round_robin" || efetivo.mode === "load")
   ) {
-    const qualificando = await lerQualificacaoDaIA(admin, orgId, {
-      channel_session_id: conv.channel_session_id,
-      active_ai_agent_id:
-        (conv as { active_ai_agent_id?: string | null }).active_ai_agent_id ?? null,
-      bot_silenced_until:
-        (conv as { bot_silenced_until?: string | null }).bot_silenced_until ?? null,
-      last_handoff_at: (conv as { last_handoff_at?: string | null }).last_handoff_at ?? null,
-      assigned_to_user_id: conv.assigned_to_user_id ?? null,
-    }, now);
+    const qualificando = await lerIA();
     const marca = lerEsperaPelaIA(event.metadata);
     if (qualificando) {
       const prazo = prazoDaEspera(marca, now, minutosDeEspera);
       if (!prazo.vencida) {
         esperaPelaIAAte = prazo.ate;
         event.metadata = { ...(event.metadata ?? {}), espera_pela_ia: { desde: prazo.desde } };
-      } else if (!prazo.avisada && (await avisarEsperaVencida(orgId, conversationId, minutosDeEspera))) {
+      } else if (
+        !prazo.avisada &&
+        (await avisarEsperaVencida(admin, orgId, conversationId, minutosDeEspera))
+      ) {
         event.metadata = {
           ...(event.metadata ?? {}),
           espera_pela_ia: { desde: prazo.desde, avisada: true },
@@ -387,20 +641,26 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
     (efetivo.mode === "round_robin" || efetivo.mode === "load") &&
     lerMarcaDeRetomada((conv as { metadata?: unknown }).metadata) !== null
   ) {
-    const iaAtendendo = await lerQualificacaoDaIA(admin, orgId, {
-      channel_session_id: conv.channel_session_id,
-      active_ai_agent_id:
-        (conv as { active_ai_agent_id?: string | null }).active_ai_agent_id ?? null,
-      bot_silenced_until:
-        (conv as { bot_silenced_until?: string | null }).bot_silenced_until ?? null,
-      last_handoff_at: (conv as { last_handoff_at?: string | null }).last_handoff_at ?? null,
-      assigned_to_user_id: conv.assigned_to_user_id ?? null,
-    }, now);
+    const iaAtendendo = await lerIA();
     const ate = esperaPelaRetomada({
       metadata: (conv as { metadata?: unknown }).metadata,
       lastHandoffAt: (conv as { last_handoff_at?: string | null }).last_handoff_at ?? null,
       iaAtendendo,
       agora: now,
+      // Setores conservam os cinco minutos até provar também as portas de membros/módulo.
+      adaptativo:
+        sectorIdBruto === null &&
+        conv.contato_trava_humano === false &&
+        fast &&
+        (opts.adaptiveRetry ?? process.env.ROUTING_ADAPTIVE_RETRY_ENABLED === "true"),
+      perfilMinutos: opts.adaptiveProfileMinutes,
+      atividadeEm: [
+        conv.last_message_at,
+        conv.last_inbound_at,
+        conv.last_outbound_at,
+        conv.created_at,
+        lerMarcaDeRetomada(conv.metadata)?.em,
+      ],
     });
     if (ate !== null) {
       esperaPelaIAAte = ate;
@@ -416,21 +676,26 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
     (efetivo.mode === "round_robin" || efetivo.mode === "load")
   ) {
     try {
-      eligibles = await loadEligibleAttendants(admin, orgId, now, sectorId
-        ? { kind: "sector", sectorId, channelSessionId: conv.channel_session_id }
-        : { kind: "conversation_channel", channelSessionId: conv.channel_session_id });
+      eligibles = await loadEligibleAttendants(
+        admin,
+        orgId,
+        now,
+        sectorId
+          ? { kind: "sector", sectorId, channelSessionId: conv.channel_session_id }
+          : { kind: "conversation_channel", channelSessionId: conv.channel_session_id },
+      );
     } catch (error) {
       if (error instanceof InvalidRoutingSector) {
         // A fila sumiu entre o enfileiramento e o processamento. A conversa não
         // perde nada: o `set null` da FK já a deixou sem fila; o próximo evento
         // a distribui pelo caminho de sempre.
-        await notice(orgId, conversationId, "invalid_sector");
-        await markDone(event, "skipped_invalid_sector");
+        await notice(admin, orgId, conversationId, "invalid_sector");
+        await markDone(admin, event, "skipped_invalid_sector");
         return "skipped_invalid_sector";
       }
       if (!(error instanceof InvalidRoutingChannel)) throw error;
-      await notice(orgId, conversationId, "invalid_channel");
-      await markDone(event, "skipped_invalid_channel");
+      await notice(admin, orgId, conversationId, "invalid_channel");
+      await markDone(admin, event, "skipped_invalid_channel");
       return "skipped_invalid_channel";
     }
   }
@@ -463,6 +728,32 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
 
   switch (action.kind) {
     case "assign": {
+      // Uma mudança de política, agente ou conversa depois da fotografia toca
+      // a linha do pedido. Revalida a ficha antes do claim de atribuição; a
+      // RPC canônica ainda confere dono, canal, elegibilidade e capacidade sob locks.
+      if (fast) {
+        const { data: intacto, error } = await admin
+          .from("event_log")
+          .select("id")
+          .eq("organization_id", orgId)
+          .eq("id", event.id)
+          .eq("status", "processing")
+          .eq("updated_at", event.claimed_at!)
+          .eq("next_attempt_at", event.ficha_do_claim!)
+          .maybeSingle();
+        if (error) throw new Error("routing_claim_validation_failed");
+        if (!intacto) {
+          await requeueEvent(
+            admin,
+            event,
+            now,
+            event.attempts,
+            { reason: "context_changed" },
+            now.toISOString(),
+          );
+          return "assign_lost_race";
+        }
+      }
       // O destino padrão não passou pela régua de elegibilidade (não é
       // rodízio): vai sem snapshot de jornada — a RPC checa disponibilidade e
       // capacidade, mas não compara jornada de quem ninguém escolheu.
@@ -480,7 +771,7 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
       });
       if (error) throw new Error(`fn_channel_routing_claim: ${error.message}`);
       if (result === "already_assigned" || result === "conversation_changed") {
-        await markDone(event, "assign_lost_race");
+        await markDone(admin, event, "assign_lost_race");
         return "assign_lost_race";
       }
       if (result !== "assigned") {
@@ -501,11 +792,11 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
         // pudesse recebê-la. Agora `attempts` só cresce enquanto há tentativa
         // autorizada; na última, o pedido termina como o de "sem elegível".
         if (event.attempts >= config.max_retries) {
-          return await esgotarTentativas(event, orgId, conversationId, String(result), now);
+          return await esgotarTentativas(admin, event, orgId, conversationId, String(result), now);
         }
         const tentativa = event.attempts + 1;
         const proxima = new Date(now.getTime() + config.backoff_seconds * 1000).toISOString();
-        await requeueEvent(event, now, tentativa, { reason: result }, proxima);
+        await requeueEvent(admin, event, now, tentativa, { reason: result }, proxima);
         return "requeued_no_eligible";
       }
       const leads = await adotarLeadsDoContato(
@@ -514,7 +805,7 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
         strOrNull((conv as { contact_id?: unknown }).contact_id),
         action.userId,
       );
-      await markDone(event, "assigned", {
+      await markDone(admin, event, "assigned", {
         assigned_to_user_id: action.userId,
         leads_adotados: leads,
       });
@@ -540,6 +831,7 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
       // contagem — o que se mede é "quantas conversas a fila recusou por causa
       // do caso" —, e a distinção fica no evento para quem for investigar.
       await markDone(
+        admin,
         event,
         outcome,
         outcome === "skipped_caso_sem_humano" ? { motivo_do_caso: action.reason } : {},
@@ -548,6 +840,7 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
     }
     case "requeue": {
       await requeueEvent(
+        admin,
         event,
         now,
         action.attempts,
@@ -565,7 +858,7 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
       // (mensagem nova do cliente — migration 9347 —, disponibilidade,
       // reabertura, regra do número, abertura da jornada): todos reemitem um
       // pedido NOVO, que nasce com `attempts = 0`.
-      return await esgotarTentativas(event, orgId, conversationId, action.reason, now);
+      return await esgotarTentativas(admin, event, orgId, conversationId, action.reason, now);
     }
     case "wait_ai": {
       // Um reagendamento só, para o PRAZO — não a cada minuto. O pedido some da
@@ -573,13 +866,14 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
       // Não conta tentativa e não avisa: nada falhou. A passagem para humano
       // traz `next_attempt_at` para agora (`fn_request_channel_routing`).
       await requeueEvent(
+        admin,
         event,
         now,
         event.attempts,
         { reason: motivoDaEspera },
         action.nextAttemptAt,
       );
-      return "waiting_ia_qualificando";
+      return motivoDaEspera === "ia_retomada" ? "waiting_ia_retomada" : "waiting_ia_qualificando";
     }
   }
 }
@@ -591,11 +885,11 @@ async function processEvent(event: EventRow, now: Date): Promise<RoutingOutcome>
  * e NUNCA lança: o aviso não pode segurar a conversa fora da distribuição.
  */
 async function avisarEsperaVencida(
+  admin: SupabaseClient,
   orgId: string,
   conversationId: string,
   minutos: number,
 ): Promise<boolean> {
-  const admin = createAdminClient();
   // A Central mostra o texto como foi gravado: o aviso nasce no idioma da
   // organização. O título é fixo (por organização): é por ele que quem lê a
   // Central reconhece o aviso.
@@ -628,8 +922,11 @@ async function avisarEsperaVencida(
 
 // --- event lifecycle (mesma mecânica do agent-dispatcher; status ∈ pending|processing|done|dead) ---
 
-async function claimEvent(naFila: EventoDaFila): Promise<EventRow | null> {
-  const admin = createAdminClient();
+async function claimEvent(
+  admin: SupabaseClient,
+  naFila: EventoDaFila,
+  now: Date,
+): Promise<EventRow | null> {
   const claimedAt = new Date().toISOString();
   // O corpo do evento vem DAQUI (#3878, item 3): a varredura acima só trouxe
   // `id/organization_id/consumed_by/attempts`, e este `update ... select` — que
@@ -642,15 +939,18 @@ async function claimEvent(naFila: EventoDaFila): Promise<EventRow | null> {
     .eq("id", naFila.id)
     .eq("organization_id", naFila.organization_id)
     .eq("status", "pending")
-    .select("id, updated_at, next_attempt_at, payload, metadata")
+    .or(`next_attempt_at.is.null,next_attempt_at.lte.${now.toISOString()}`)
+    .select("id, updated_at, next_attempt_at, payload, metadata, attempts, consumed_by")
     .maybeSingle();
   if (error) {
     logger.warn("[routing-worker] claim failed", { event_id: naFila.id, error: error.message });
-    return null;
+    throw new Error("routing_claim_failed");
   }
   if (!data) return null;
   return {
     ...naFila,
+    attempts: data.attempts ?? naFila.attempts,
+    consumed_by: data.consumed_by ?? naFila.consumed_by,
     payload: (data.payload ?? {}) as Record<string, unknown>,
     metadata: (data.metadata ?? null) as Record<string, unknown> | null,
     claimed_at: data.updated_at,
@@ -659,13 +959,14 @@ async function claimEvent(naFila: EventoDaFila): Promise<EventRow | null> {
 }
 
 async function markDone(
+  admin: SupabaseClient,
   event: EventRow,
   outcome: RoutingOutcome,
   extra: Record<string, unknown> = {},
 ): Promise<void> {
   const consumed = Array.isArray(event.consumed_by) ? event.consumed_by.slice() : [];
   if (!consumed.includes(ROUTING_WORKER_KEY)) consumed.push(ROUTING_WORKER_KEY);
-  await fecharProcessamento(event, "markDone", {
+  await fecharProcessamento(admin, event, "markDone", {
     status: "done",
     consumed_by: consumed,
     metadata: { ...(event.metadata ?? {}), outcome, handled_by: ROUTING_WORKER_KEY, ...extra },
@@ -673,6 +974,7 @@ async function markDone(
 }
 
 async function requeueEvent(
+  admin: SupabaseClient,
   event: EventRow,
   now: Date,
   attempts: number,
@@ -680,7 +982,7 @@ async function requeueEvent(
   nextAttemptAt?: string,
 ): Promise<void> {
   const next = nextAttemptAt ?? new Date(now.getTime() + 60_000).toISOString();
-  await fecharProcessamento(event, "requeue", {
+  await fecharProcessamento(admin, event, "requeue", {
     status: "pending",
     attempts,
     next_attempt_at: next,
@@ -715,11 +1017,11 @@ async function requeueEvent(
  *      fechamento não grava nada.
  */
 async function fecharProcessamento(
+  admin: SupabaseClient,
   event: EventRow,
   rotulo: "markDone" | "requeue",
   desfecho: Record<string, unknown>,
 ): Promise<void> {
-  const admin = createAdminClient();
   const agora = new Date().toISOString();
 
   const intacta = await admin
@@ -732,7 +1034,10 @@ async function fecharProcessamento(
     .eq("updated_at", event.claimed_at!)
     .select("id");
   if (intacta.error) {
-    logger.warn(`[routing-worker] ${rotulo} failed`, { event_id: event.id, error: intacta.error.message });
+    logger.warn(`[routing-worker] ${rotulo} failed`, {
+      event_id: event.id,
+      error: intacta.error.message,
+    });
     return;
   }
   if ((intacta.data ?? []).length > 0) return;
@@ -751,7 +1056,10 @@ async function fecharProcessamento(
     .eq("next_attempt_at", event.ficha_do_claim!)
     .select("id");
   if (devolvida.error) {
-    logger.warn(`[routing-worker] ${rotulo} failed`, { event_id: event.id, error: devolvida.error.message });
+    logger.warn(`[routing-worker] ${rotulo} failed`, {
+      event_id: event.id,
+      error: devolvida.error.message,
+    });
     return;
   }
   if ((devolvida.data ?? []).length > 0) {
@@ -769,8 +1077,13 @@ async function fecharProcessamento(
   });
 }
 
-async function notice(orgId: string, conversationId: string, reason: string): Promise<void> {
-  const { error } = await createAdminClient().rpc("fn_routing_unassigned_notice", {
+async function notice(
+  admin: SupabaseClient,
+  orgId: string,
+  conversationId: string,
+  reason: string,
+): Promise<void> {
+  const { error } = await admin.rpc("fn_routing_unassigned_notice", {
     p_org: orgId,
     p_conversation: conversationId,
     p_reason: reason,
@@ -786,9 +1099,13 @@ async function notice(orgId: string, conversationId: string, reason: string): Pr
  * fundos — o defeito que este PR fecha. A função do banco já deduplica por
  * conversa (`agent_inbox_routing_unique`), então chamá-la uma vez basta.
  */
-async function avisarSemElegivel(orgId: string, conversationId: string): Promise<void> {
+async function avisarSemElegivel(
+  admin: SupabaseClient,
+  orgId: string,
+  conversationId: string,
+): Promise<void> {
   try {
-    await notice(orgId, conversationId, "no_eligible");
+    await notice(admin, orgId, conversationId, "no_eligible");
   } catch (error) {
     logger.warn("[routing-worker] não consegui avisar o teto de tentativas", {
       organization_id: orgId,
@@ -804,14 +1121,15 @@ async function avisarSemElegivel(orgId: string, conversationId: string): Promise
  * não muda de estado — continua sem dono, esperando alguém ou um gatilho novo.
  */
 async function esgotarTentativas(
+  admin: SupabaseClient,
   event: EventRow,
   orgId: string,
   conversationId: string,
   motivo: string,
   now: Date,
 ): Promise<RoutingOutcome> {
-  await avisarSemElegivel(orgId, conversationId);
-  await markDone(event, "exhausted_no_eligible", {
+  await avisarSemElegivel(admin, orgId, conversationId);
+  await markDone(admin, event, "exhausted_no_eligible", {
     exhausted: { reason: motivo, attempts: event.attempts, at: now.toISOString() },
   });
   return "exhausted_no_eligible";

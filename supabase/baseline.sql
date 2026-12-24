@@ -99342,6 +99342,460 @@ begin
   end if;
 end $$;
 
+-- 9794: contexto e despertar da fila de roteamento
+-- Só as FUNÇÕES moram aqui, antes da varredura de anon. Os gatilhos ficam no fim do
+-- arquivo: usam colunas (sector_id) que só nascem depois dela.
+-- manifest: A fotografia do roteamento lê fatos do mesmo evento em uma consulta; mudanças relevantes acordam pedidos existentes sem criar redistribuição por liberação.
+-- A RPC não atribui nem escreve; é exclusiva do service_role e filtra cada relação pelo tenant.
+create or replace function public.fn_routing_contexto_do_evento(p_org uuid, p_conversation uuid)
+returns jsonb language sql stable security invoker set search_path = public, pg_temp as $$
+  select jsonb_build_object(
+    'conv', to_jsonb(c),
+    'settings', o.settings,
+    'contato', (select jsonb_build_object('is_personal', t.is_personal, 'contact_type', t.contact_type)
+                  from public.contacts t where t.organization_id = p_org and t.id = c.contact_id),
+    'caso', (select jsonb_build_object('status', a.status, 'closed_at', a.closed_at, 'updated_at', a.updated_at)
+               from public.agent_cases a where a.organization_id = p_org and a.conversation_id = c.id
+               order by a.created_at desc, a.id desc limit 1),
+    'regra', case when p.channel_session_id is null then null else jsonb_build_object(
+      'distribution_mode', p.distribution_mode, 'default_assignee_user_id', p.default_assignee_user_id,
+      'ai_wait_minutes', p.ai_wait_minutes) end,
+    'agentes', case when p.ai_wait_minutes is not null or c.metadata ? 'ia_retomada' then coalesce((
+      select jsonb_agg(jsonb_build_object('id', a.id, 'kind', a.kind, 'channel', a.channel,
+        'is_active', a.is_active, 'paused_at', a.paused_at, 'published_version_id', a.published_version_id,
+        'archived_at', a.archived_at, 'priority', a.priority, 'created_at', a.created_at))
+      from public.ai_agents a where a.organization_id = p_org and a.archived_at is null), '[]'::jsonb)
+      else '[]'::jsonb end,
+    'versoes', case when p.ai_wait_minutes is not null or c.metadata ? 'ia_retomada' then coalesce((
+      select jsonb_agg(v.id) from public.ai_agent_versions v
+        where v.organization_id = p_org and v.channel_session_id = c.channel_session_id and v.status = 'published'), '[]'::jsonb)
+      else '[]'::jsonb end)
+  from (select id, organization_id, contact_id, channel_session_id, assigned_to_user_id, status,
+               metadata, last_inbound_at, sector_id, bot_silenced_until, last_handoff_at,
+               active_ai_agent_id, created_at, last_message_at, last_outbound_at, contato_trava_humano
+          from public.conversations where organization_id = p_org and id = p_conversation) c
+  join public.organizations o on o.id = c.organization_id
+  left join public.channel_routing_policies p on p.organization_id = p_org and p.channel_session_id = c.channel_session_id;
+$$;
+revoke all on function public.fn_routing_contexto_do_evento(uuid,uuid) from public, anon, authenticated;
+grant execute on function public.fn_routing_contexto_do_evento(uuid,uuid) to service_role;
+
+-- Um pedido pendente adiantado conserva attempts e metadata. Em processing,
+-- só o updated_at muda (trg_event_log_touch); o fechamento cercado pelo claim
+-- detecta a mudança e devolve o pedido vencido. Nenhum pedido é criado aqui.
+create or replace function public.fn_routing_acordar_pedidos_existentes(p_org uuid, p_conversation uuid default null)
+returns void language sql security definer set search_path = public, pg_temp as $$
+  update public.event_log e set next_attempt_at = case when e.status = 'pending' then now() else e.next_attempt_at end
+    where e.organization_id = p_org and e.event_type = 'conversation.routing_requested'
+      and (p_conversation is null or e.entity_id = p_conversation)
+      and (e.status = 'processing' or (e.status = 'pending' and e.next_attempt_at > now()
+        and e.metadata #>> '{last_requeue,reason}' in ('ia_retomada','ia_qualificando')));
+$$;
+revoke all on function public.fn_routing_acordar_pedidos_existentes(uuid,uuid) from public, anon, authenticated, service_role;
+-- Só os gatilhos abaixo executam esta função (como owner); nenhuma RPC humana.
+
+create or replace function public.fn_routing_acordar_por_conversa()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  -- Liberar um humano continua sem criar pedido nem antecipar um pedido antigo.
+  if old.assigned_to_user_id is not null and new.assigned_to_user_id is null then return new; end if;
+  -- Atribuição concluída pelo próprio worker já fecha o pedido nesta rodada.
+  if new.assigned_to_user_id is not null then return new; end if;
+  perform public.fn_routing_acordar_pedidos_existentes(new.organization_id, new.id);
+  return new;
+end;
+$$;
+revoke all on function public.fn_routing_acordar_por_conversa() from public, anon, authenticated;
+
+create or replace function public.fn_routing_acordar_por_caso()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if tg_op <> 'INSERT' and old.conversation_id is not null then perform public.fn_routing_acordar_pedidos_existentes(old.organization_id, old.conversation_id); end if;
+  if tg_op = 'INSERT' or (tg_op = 'UPDATE' and (old.organization_id, old.conversation_id) is distinct from (new.organization_id, new.conversation_id)) then
+    if new.conversation_id is not null then perform public.fn_routing_acordar_pedidos_existentes(new.organization_id, new.conversation_id); end if;
+  end if;
+  return null;
+end;
+$$;
+revoke all on function public.fn_routing_acordar_por_caso() from public, anon, authenticated;
+
+create or replace function public.fn_routing_acordar_por_configuracao()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+declare org_novo uuid; org_antigo uuid;
+begin
+  if tg_table_name = 'organizations' then
+    perform public.fn_routing_acordar_pedidos_existentes(new.id);
+    return null;
+  end if;
+  if tg_op = 'UPDATE' then
+    if tg_table_name = 'ai_agents' then
+      if (old.kind,old.channel,old.is_active,old.paused_at,old.published_version_id,old.archived_at,old.priority,old.created_at)
+        is not distinct from (new.kind,new.channel,new.is_active,new.paused_at,new.published_version_id,new.archived_at,new.priority,new.created_at) then return null; end if;
+    elsif tg_table_name = 'ai_agent_versions' then
+      if (old.status,old.channel_session_id) is not distinct from (new.status,new.channel_session_id) then return null; end if;
+    elsif tg_table_name = 'channel_routing_policies' then
+      if (old.distribution_mode,old.default_assignee_user_id,old.ai_wait_minutes,old.sector_id,old.has_manager_rule)
+        is not distinct from (new.distribution_mode,new.default_assignee_user_id,new.ai_wait_minutes,new.sector_id,new.has_manager_rule) then return null; end if;
+    end if;
+  end if;
+  if tg_op <> 'INSERT' then org_antigo := old.organization_id; end if;
+  if tg_op <> 'DELETE' then org_novo := new.organization_id; end if;
+  if org_antigo is not null then perform public.fn_routing_acordar_pedidos_existentes(org_antigo); end if;
+  if org_novo is not null and org_novo is distinct from org_antigo then perform public.fn_routing_acordar_pedidos_existentes(org_novo); end if;
+  return null;
+end;
+$$;
+revoke all on function public.fn_routing_acordar_por_configuracao() from public, anon, authenticated;
+
+create or replace function public.fn_routing_acordar_por_contato()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  perform public.fn_routing_acordar_pedidos_existentes(new.organization_id, c.id)
+    from public.conversations c where c.organization_id = new.organization_id and c.contact_id = new.id;
+  return new;
+end;
+$$;
+revoke all on function public.fn_routing_acordar_por_contato() from public, anon, authenticated;
+
+-- Atribuições manuais e handoffs com dono encerram a espera existente. O
+-- recibo do próprio rodízio é excluído: ele já conclui o evento com a ficha.
+create or replace function public.fn_routing_acordar_por_atribuicao()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  perform public.fn_routing_acordar_pedidos_existentes(new.organization_id, new.conversation_id);
+  return null;
+end;
+$$;
+revoke all on function public.fn_routing_acordar_por_atribuicao() from public, anon, authenticated;
+
+-- ---- 9793: comando_da_conversa pergunta pelo número uma vez por consulta ----
+-- Espelho de supabase/migrations/20261223110000_9793_comando_da_conversa_uma_vez_por_numero.sql.
+-- ANTES da VARREDURA anon: cria função; os revokes explícitos valem mesmo assim.
+-- manifest: comando_da_conversa pergunta pelo número uma vez por consulta (Inbox: contagem da Fila de 546 ms para poucas dezenas); regra igual, guardada só durante a consulta.
+
+-- ─── a pergunta pelo NÚMERO, uma vez por consulta ──────────────────────────
+-- `comando_da_conversa` é campo calculado: a PostgREST o avalia UMA VEZ POR
+-- CONVERSA. Para cada uma que sairia `automatico`, ele perguntava de novo se a
+-- organização tem agente no ar e se o número tem quem atenda — perguntas cuja
+-- resposta é a mesma para todas as conversas do mesmo número. Medido numa
+-- instalação com 1.252 conversas: a contagem da Fila custava 546 ms com a função
+-- e 29 ms sem ela; o Inbox pagava isso a cada abertura.
+--
+-- A regra NÃO muda e continua num lugar só. O que muda é quantas vezes ela é
+-- calculada: `fn_automatico_do_numero` guarda a resposta do número durante a
+-- consulta em curso, numa variável local da transação cuja marca é o
+-- `statement_timestamp()`. A consulta seguinte, mesmo na mesma transação, tem
+-- outra marca e pergunta de novo — quem pausa um agente e consulta logo depois
+-- vê a resposta nova. O contato só é lido onde a resposta depende dele: canal em
+-- pré-go-live com lista de teste preenchida.
+--
+-- Respostas de `fn_automatico_do_numero`:
+--   sem_agente — a organização não tem agente no ar (o comando diz `ninguem`);
+--   nao        — o número não tem quem atenda, ou está em pré-go-live sem lista;
+--   sim        — o número tem quem atenda e não há lista de teste a conferir;
+--   lista      — pré-go-live com lista: decide o contato (`fn_automatico_da_conversa`).
+--
+-- `sem_agente` implica `nao` para `fn_automatico_da_conversa`: sem agente no ar na
+-- organização, nenhum agente ou roteador do bloco (a) pode atender o número.
+
+create or replace function public.fn_automatico_do_numero_calcular(
+  p_organization_id    uuid,
+  p_channel_session_id uuid
+) returns text
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $numero_calcular$
+declare
+  v_quem        boolean;
+  v_metadata    jsonb;
+  v_numeros     jsonb;
+  v_identidades jsonb;
+begin
+  if not public.fn_org_tem_automatico(p_organization_id) then
+    return 'sem_agente';
+  end if;
+
+  -- (a) HÁ QUEM ATENDA ESTE NÚMERO? O mesmo texto de `fn_automatico_da_conversa`
+  -- até a migration 9793.
+  select
+    exists (
+      select 1
+        from public.ai_agents a
+        join public.ai_agent_versions v on v.id = a.published_version_id
+       where a.organization_id = p_organization_id
+         and a.archived_at is null
+         and a.paused_at is null
+         and v.status = 'published'
+         and v.channel_session_id = p_channel_session_id
+    )
+    or exists (
+      select 1
+        from public.ai_routers r
+       where r.organization_id = p_organization_id
+         and r.is_active
+         and r.channel_session_id = p_channel_session_id
+         and (
+           exists (
+             select 1
+               from public.ai_agents fa
+               join public.ai_agent_versions fv on fv.id = fa.published_version_id
+              where fa.id = r.fallback_agent_id
+                and fa.organization_id = p_organization_id
+                and fa.archived_at is null
+                and fa.paused_at is null
+                and fv.status = 'published'
+           )
+           or exists (
+             select 1
+               from public.ai_router_members m
+               join public.ai_agents ma on ma.id = m.agent_id
+               join public.ai_agent_versions mv on mv.id = ma.published_version_id
+              where m.router_id = r.id
+                and ma.organization_id = p_organization_id
+                and ma.archived_at is null
+                and ma.paused_at is null
+                and mv.status = 'published'
+           )
+         )
+    )
+  into v_quem;
+
+  if v_quem is not true then
+    return 'nao';
+  end if;
+
+  -- (b) O CANAL ESTÁ EM PRÉ-GO-LIVE?
+  select s.metadata
+    into v_metadata
+    from public.channel_sessions s
+   where s.id = p_channel_session_id
+     and s.organization_id = p_organization_id;
+
+  if v_metadata is null then
+    return 'sim';
+  end if;
+  if coalesce(v_metadata ->> 'ai_gate', '') <> 'allowlist' then
+    return 'sim';
+  end if;
+  if coalesce(v_metadata ->> 'ai_gate_mode', '') <> 'pre_go_live' then
+    return 'sim';
+  end if;
+
+  v_numeros := v_metadata -> 'ai_test_phone_numbers';
+  if v_numeros is null or jsonb_typeof(v_numeros) <> 'array' or jsonb_array_length(v_numeros) = 0 then
+    v_numeros := null;
+  end if;
+  v_identidades := v_metadata -> 'ai_test_social_identities';
+  if v_identidades is null or jsonb_typeof(v_identidades) <> 'array' or jsonb_array_length(v_identidades) = 0 then
+    v_identidades := null;
+  end if;
+  if v_numeros is null and v_identidades is null then
+    return 'nao';
+  end if;
+  return 'lista';
+end;
+$numero_calcular$;
+
+comment on function public.fn_automatico_do_numero_calcular(uuid, uuid)
+  is 'A resposta do NÚMERO, calculada: sem_agente | nao | sim | lista. Não chame direto: use fn_automatico_do_numero, que guarda a resposta durante a consulta. Migration 9793.';
+
+revoke execute on function public.fn_automatico_do_numero_calcular(uuid, uuid) from public, anon, authenticated;
+grant  execute on function public.fn_automatico_do_numero_calcular(uuid, uuid) to service_role;
+
+create or replace function public.fn_automatico_do_numero(
+  p_organization_id    uuid,
+  p_channel_session_id uuid
+) returns text
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $numero$
+declare
+  -- Nome válido de variável: prefixo, ponto e um trecho que começa por letra.
+  v_chave    text := 'deskcomm_cache.numero_'
+                     || replace(coalesce(p_organization_id::text, 'nulo'), '-', '')
+                     || '_'
+                     || replace(coalesce(p_channel_session_id::text, 'nulo'), '-', '');
+  v_marca    text := statement_timestamp()::text || '|';
+  v_guardada text := current_setting(v_chave, true);
+  v_resposta text;
+begin
+  if v_guardada is not null and starts_with(v_guardada, v_marca) then
+    return substr(v_guardada, length(v_marca) + 1);
+  end if;
+  v_resposta := public.fn_automatico_do_numero_calcular(p_organization_id, p_channel_session_id);
+  -- `true` = local à transação. A marca prende o valor à consulta em curso.
+  perform set_config(v_chave, v_marca || v_resposta, true);
+  return v_resposta;
+end;
+$numero$;
+
+comment on function public.fn_automatico_do_numero(uuid, uuid)
+  is 'Este número tem quem atenda? sem_agente | nao | sim | lista. Calcula uma vez por número em cada consulta e guarda a resposta numa variável local da transação marcada com statement_timestamp(); a consulta seguinte pergunta de novo. Migration 9793.';
+
+revoke execute on function public.fn_automatico_do_numero(uuid, uuid) from public, anon, authenticated;
+grant  execute on function public.fn_automatico_do_numero(uuid, uuid) to service_role;
+
+create or replace function public.fn_automatico_da_conversa(
+  p_organization_id    uuid,
+  p_channel_session_id uuid,
+  p_contato_id         uuid
+) returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $automatico$
+declare
+  v_resposta    text;
+  v_metadata    jsonb;
+  v_numeros     jsonb;
+  v_variantes   text[];
+  v_numero      text;
+  v_telefone    text;
+  v_identidades jsonb;
+  v_identidade  text;
+begin
+  -- (a) e o portão do canal: uma vez por número na consulta (migration 9793).
+  v_resposta := public.fn_automatico_do_numero(p_organization_id, p_channel_session_id);
+  if v_resposta = 'sim' then
+    return true;
+  end if;
+  if v_resposta is distinct from 'lista' then
+    return false;
+  end if;
+
+  -- (b) pré-go-live com lista: as listas do canal e o contato decidem.
+  select s.metadata
+    into v_metadata
+    from public.channel_sessions s
+   where s.id = p_channel_session_id
+     and s.organization_id = p_organization_id;
+
+  v_numeros := v_metadata -> 'ai_test_phone_numbers';
+  if v_numeros is null or jsonb_typeof(v_numeros) <> 'array' or jsonb_array_length(v_numeros) = 0 then
+    v_numeros := null;
+  end if;
+  v_identidades := v_metadata -> 'ai_test_social_identities';
+  if v_identidades is null or jsonb_typeof(v_identidades) <> 'array' or jsonb_array_length(v_identidades) = 0 then
+    v_identidades := null;
+  end if;
+  -- O contato é resolvido AQUI DENTRO, e não no wrapper: `comando_da_conversa`
+  -- é campo calculado de conversa e a issue #2739 proíbe subconsulta a
+  -- `contacts` por linha (o invariante `o-comando-da-conversa-le-o-bit-do-contato`
+  -- mede). E só NESTE ponto: quem chega aqui é a conversa de um canal em
+  -- pré-go-live com alguma lista de teste preenchida.
+  select ct.phone_number, ct.social_identity
+    into v_telefone, v_identidade
+    from public.contacts ct
+   where ct.id = p_contato_id
+     and ct.organization_id = p_organization_id;
+
+  -- Identidade social: igualdade exata, item fora da forma IGNORADO — a mesma
+  -- regra de `lerIdentidadesSociaisDeTeste` (zod).
+  if v_identidades is not null and v_identidade is not null and btrim(v_identidade) <> '' then
+    if exists (
+      select 1
+        from jsonb_array_elements(v_identidades) as e(item)
+       where jsonb_typeof(e.item) = 'string'
+         and (e.item #>> '{}') ~ '^(instagram|facebook):[0-9a-fA-F]{24}:[A-Za-z0-9_.-]{1,128}$'
+         and (e.item #>> '{}') = btrim(v_identidade)
+    ) then
+      return true;
+    end if;
+  end if;
+
+  if v_numeros is null or v_telefone is null or btrim(v_telefone) = '' then
+    return false;
+  end if;
+
+  v_variantes := public.fn_telefone_variantes(v_telefone);
+  if coalesce(array_length(v_variantes, 1), 0) = 0 then
+    return false;
+  end if;
+
+  for v_numero in select jsonb_array_elements_text(v_numeros) loop
+    -- Item inválido é IGNORADO, nunca vira match permissivo — a mesma regra de
+    -- `lerNumerosDeTeste` (zod): só telefone com DDI e ao menos 8 dígitos.
+    if v_numero ~ '^\+[1-9][0-9 ()-]*$'
+       and length(regexp_replace(v_numero, '\D', '', 'g')) >= 8
+       and public.fn_telefone_variantes(v_numero) && v_variantes
+    then
+      return true;
+    end if;
+  end loop;
+
+  return false;
+end;
+$automatico$;
+
+comment on function public.fn_automatico_da_conversa(uuid, uuid, uuid)
+  is 'Há agente que vai responder ESTA conversa? Espelho SQL do portão do dreno (haQuemAtendaASessao) + pré-go-live (contatoPodeTestar: telefone OU identidade social). A parte do NÚMERO vem de fn_automatico_do_numero, uma vez por consulta (migration 9793); o contato só é lido em canal de pré-go-live com lista. Issues #4012, #2739 e testadores sociais.';
+
+revoke execute on function public.fn_automatico_da_conversa(uuid, uuid, uuid) from public, anon, authenticated;
+grant  execute on function public.fn_automatico_da_conversa(uuid, uuid, uuid) to service_role;
+
+create or replace function public.comando_da_conversa(public.conversations)
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $comando$
+  select case
+    -- Dono, fim e trava decidem ANTES (`fn_comando_da_conversa`); só o
+    -- `automatico` pergunta pelo número, e a pergunta sai uma vez por número
+    -- em cada consulta (migration 9793).
+    when base.comando <> 'automatico' then base.comando
+    else (
+      select case numero.resposta
+               when 'sem_agente' then 'ninguem'
+               when 'sim' then 'automatico'
+               when 'lista' then
+                 case
+                   when public.fn_automatico_da_conversa(
+                          $1.organization_id,
+                          $1.channel_session_id,
+                          $1.contact_id
+                        )
+                   then 'automatico'
+                   else 'aguardando'
+                 end
+               else 'aguardando'
+             end
+        from (
+          select public.fn_automatico_do_numero(
+                   $1.organization_id,
+                   $1.channel_session_id
+                 ) as resposta
+        ) as numero
+    )
+  end
+  from (
+    select
+      public.fn_comando_da_conversa(
+        $1.status,
+        $1.assigned_to_user_id,
+        $1.bot_silenced_until,
+        -- O bit da LINHA (contato_trava_humano), não subconsulta a contacts
+        -- (issue #2739).
+        $1.contato_trava_humano,
+        false,
+        now(),
+        coalesce($1.is_group, false)
+      ) as comando
+  ) as base;
+$comando$;
+
+comment on function public.comando_da_conversa(public.conversations)
+  is 'Campo calculado exposto pelo PostgREST: ?select=comando_da_conversa e ?comando_da_conversa=in.(...). A regra é fn_comando_da_conversa; `automatico` vira `ninguem` sem agente no ar na organização e `aguardando` quando nenhum agente vai responder o número. A pergunta pelo número sai uma vez por número em cada consulta (fn_automatico_do_numero, migration 9793). SECURITY DEFINER desde a 0404 (issue #1571); parâmetro SEM NOME de propósito.';
+
+revoke execute on function public.comando_da_conversa(public.conversations) from public, anon;
+grant  execute on function public.comando_da_conversa(public.conversations) to authenticated, service_role;
+
 notify pgrst, 'reload schema';
 
 -- ---- exclusão de histórico e foto do contato pelo servidor (migration 9792) ----
@@ -107726,5 +108180,47 @@ $sem_endereco_nem_segredo$;
 
 -- As travas do suporte acompanham o privilégio: tabela sem escrita da sessão não as leva.
 do $travas$ begin perform public.fn_aplicar_travas_de_suporte(); end $travas$;
+
+-- 9794: gatilhos que acordam pedidos de roteamento (funções antes da varredura de anon)
+drop trigger if exists trg_routing_acordar_por_conversa on public.conversations;
+create trigger trg_routing_acordar_por_conversa after update of status, sector_id, channel_session_id,
+  last_handoff_at, bot_silenced_until, active_ai_agent_id, service_revision, current_demanda_id,
+  contato_trava_humano, metadata on public.conversations
+for each row when (
+  old.status is distinct from new.status or old.sector_id is distinct from new.sector_id
+  or old.channel_session_id is distinct from new.channel_session_id
+  or old.last_handoff_at is distinct from new.last_handoff_at
+  or old.bot_silenced_until is distinct from new.bot_silenced_until
+  or old.active_ai_agent_id is distinct from new.active_ai_agent_id
+  or old.service_revision is distinct from new.service_revision
+  or old.current_demanda_id is distinct from new.current_demanda_id
+  or old.contato_trava_humano is distinct from new.contato_trava_humano
+  or old.metadata->'ia_retomada' is distinct from new.metadata->'ia_retomada')
+execute function public.fn_routing_acordar_por_conversa();
+drop trigger if exists trg_routing_acordar_por_caso on public.agent_cases;
+create trigger trg_routing_acordar_por_caso after insert or delete or update of status, closed_at, conversation_id on public.agent_cases
+for each row execute function public.fn_routing_acordar_por_caso();
+drop trigger if exists trg_routing_acordar_por_org on public.organizations;
+create trigger trg_routing_acordar_por_org after update of settings on public.organizations
+for each row when (old.settings->'routing' is distinct from new.settings->'routing')
+execute function public.fn_routing_acordar_por_configuracao();
+drop trigger if exists trg_routing_acordar_por_agente on public.ai_agents;
+create trigger trg_routing_acordar_por_agente after insert or delete or update of
+  kind, channel, is_active, paused_at, published_version_id, archived_at, priority, created_at on public.ai_agents
+for each row execute function public.fn_routing_acordar_por_configuracao();
+drop trigger if exists trg_routing_acordar_por_versao on public.ai_agent_versions;
+create trigger trg_routing_acordar_por_versao after insert or delete or update of status, channel_session_id on public.ai_agent_versions
+for each row execute function public.fn_routing_acordar_por_configuracao();
+drop trigger if exists trg_routing_acordar_por_policy on public.channel_routing_policies;
+create trigger trg_routing_acordar_por_policy after insert or delete or update of distribution_mode, default_assignee_user_id, ai_wait_minutes, sector_id, has_manager_rule on public.channel_routing_policies
+for each row execute function public.fn_routing_acordar_por_configuracao();
+drop trigger if exists trg_routing_acordar_por_contato on public.contacts;
+create trigger trg_routing_acordar_por_contato after update of is_personal, contact_type on public.contacts
+for each row when (old.is_personal is distinct from new.is_personal or old.contact_type is distinct from new.contact_type)
+execute function public.fn_routing_acordar_por_contato();
+drop trigger if exists trg_routing_acordar_por_atribuicao on public.conversation_assignment_events;
+create trigger trg_routing_acordar_por_atribuicao after insert on public.conversation_assignment_events
+for each row when (new.reason <> 'routing' and new.to_user_id is not null)
+execute function public.fn_routing_acordar_por_atribuicao();
 
 notify pgrst, 'reload schema';

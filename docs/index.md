@@ -235,3 +235,7 @@ anterior à v1.0.0; regenere (`/graphify .`) antes de confiar em detalhe fino.
 
 - [Configuração e operação do módulo piloto](feegow-api.md)
 - [Mapa de integração](architecture/feegow-api.architecture.json)
+
+## Correções da instalação 3F
+
+- [Performance da distribuição — diagnóstico, causa raiz, benchmark e operação](3f/performance-routing/01-diagnostico.md)

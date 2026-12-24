@@ -50,6 +50,7 @@ export function Atividade({ id, ativa }: { id: string; ativa: boolean }) {
   const instante = (valor: string) => new Date(valor).toLocaleString(idioma);
   const [cursor, setCursor] = useState<string | null>(null);
   const [maisOcupado, setMaisOcupado] = useState(false);
+  const [atualizando, setAtualizando] = useState(false);
   const [erroMais, setErroMais] = useState(false);
   const [historico, setHistorico] = useState<string | null>(null);
   const [eventos, setEventos] = useState<Evento[]>([]);
@@ -70,6 +71,7 @@ export function Atividade({ id, ativa }: { id: string; ativa: boolean }) {
   const carregar = useCallback(async () => {
     const revisao = ++consultaInscricoes.current;
     setMaisOcupado(false);
+    setAtualizando(true);
     try {
       const res = await fetch(`/api/v1/cadencias/${id}/inscricoes?limit=50`);
       if (!res.ok) throw new Error();
@@ -82,6 +84,8 @@ export function Atividade({ id, ativa }: { id: string; ativa: boolean }) {
       setErroMais(false);
     } catch {
       if (revisao === consultaInscricoes.current) setErro(true);
+    } finally {
+      if (revisao === consultaInscricoes.current) setAtualizando(false);
     }
   }, [id]);
   useEffect(() => {
@@ -111,7 +115,7 @@ export function Atividade({ id, ativa }: { id: string; ativa: boolean }) {
     };
   }, [id]);
   async function maisInscricoes() {
-    if (maisOcupado) return;
+    if (maisOcupado || atualizando) return;
     if (pagina < paginas.length) {
       setPagina(pagina + 1);
       return;

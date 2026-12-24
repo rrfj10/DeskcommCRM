@@ -49,7 +49,10 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { resolverAgenteDaConversa, type CandidatoDeAgente } from "@/lib/ai/agents/agente-da-conversa";
+import {
+  resolverAgenteDaConversa,
+  type CandidatoDeAgente,
+} from "@/lib/ai/agents/agente-da-conversa";
 import { logger } from "@/lib/logger";
 
 /** Os fatos de que a regra precisa. Puro: sem banco, sem relógio implícito. */
@@ -152,6 +155,13 @@ export async function lerQualificacaoDaIA(
   conversa: ConversaParaQualificar,
   agora: Date,
 ): Promise<boolean> {
+  // Estes fatos bastam para recusar a espera, sem ler agentes nem versões.
+  if (
+    conversa.last_handoff_at !== null ||
+    conversa.assigned_to_user_id !== null ||
+    silenciadoAgora(conversa.bot_silenced_until, agora)
+  )
+    return false;
   try {
     let versoesPublicadasNaSessao: string[] = [];
     if (conversa.channel_session_id) {
@@ -167,25 +177,19 @@ export async function lerQualificacaoDaIA(
 
     const { data: candidatos, error: agentesErr } = await supabase
       .from("ai_agents")
-      .select("id, kind, channel, is_active, paused_at, published_version_id, archived_at, priority, created_at")
+      .select(
+        "id, kind, channel, is_active, paused_at, published_version_id, archived_at, priority, created_at",
+      )
       .eq("organization_id", organizationId)
       .is("archived_at", null);
     if (agentesErr) throw new Error(agentesErr.message);
 
-    const { agente } = resolverAgenteDaConversa(
+    return qualificarComContexto(
+      conversa,
+      agora,
       (candidatos ?? []) as CandidatoDeAgente[],
-      {
-        active_ai_agent_id: conversa.active_ai_agent_id,
-        versoesPublicadasNaSessao,
-      },
+      versoesPublicadasNaSessao,
     );
-
-    return qualificacaoEmCurso({
-      iaAtendeOCanal: agente !== null,
-      passouParaHumano: conversa.last_handoff_at !== null,
-      agenteCalado: silenciadoAgora(conversa.bot_silenced_until, agora),
-      comHumano: conversa.assigned_to_user_id !== null,
-    });
   } catch (err) {
     // Falha ABERTA, com rastro: não saber se há agente não pode parar a fila de
     // quem não tem IA. O detalhe vai para o log porque `false` silencioso é
@@ -197,4 +201,23 @@ export async function lerQualificacaoDaIA(
     });
     return false;
   }
+}
+
+/** Mesma decisão para a leitura tradicional e o contexto SQL de uma só consulta. */
+export function qualificarComContexto(
+  conversa: ConversaParaQualificar,
+  agora: Date,
+  candidatos: readonly CandidatoDeAgente[],
+  versoesPublicadasNaSessao: readonly string[],
+): boolean {
+  const { agente } = resolverAgenteDaConversa(candidatos, {
+    active_ai_agent_id: conversa.active_ai_agent_id,
+    versoesPublicadasNaSessao,
+  });
+  return qualificacaoEmCurso({
+    iaAtendeOCanal: agente !== null,
+    passouParaHumano: conversa.last_handoff_at !== null,
+    agenteCalado: silenciadoAgora(conversa.bot_silenced_until, agora),
+    comHumano: conversa.assigned_to_user_id !== null,
+  });
 }
